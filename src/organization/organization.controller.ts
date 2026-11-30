@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Header,
   Patch,
   Body,
   Req,
@@ -19,6 +20,7 @@ export class OrganizationController {
   constructor(private readonly organizationService: OrganizationService) {}
 
   @Get('settings')
+  @Header('Cache-Control', 'no-store')
   async getSettings(@Req() req: Request) {
     const caller = req.user!;
     const clientIp = extractClientIp(req);

@@ -231,6 +231,9 @@ describe('OrganizationService', () => {
         where: { id: 'org-uuid-1' },
         data: expect.objectContaining({
           allowedOfficeIps: ['203.0.113.42', '103.45.20.0/24'],
+          settings: expect.objectContaining({
+            allowedOfficeIps: ['203.0.113.42', '103.45.20.0/24'],
+          }),
         }),
         select: {
           id: true,
@@ -253,6 +256,66 @@ describe('OrganizationService', () => {
           }),
         }),
       });
+    });
+
+    it('falls back to persisting and reading allowedOfficeIps inside organizations.settings JSONB when allowed_office_ips column is missing and DDL is denied', async () => {
+      const p2022Error = Object.assign(new Error('column organizations.allowed_office_ips does not exist'), {
+        code: 'P2022',
+      });
+
+      mockPrisma.$executeRawUnsafe = vi.fn().mockRejectedValue(new Error('permission denied for table organizations'));
+
+      // 1st findUnique fails with P2022, fallback select succeeds with settings JSONB
+      mockPrisma.organization.findUnique
+        .mockRejectedValueOnce(p2022Error)
+        .mockResolvedValueOnce({
+          id: 'org-uuid-1',
+          name: 'BisTech',
+          slug: 'bistech',
+          timezone: 'Asia/Dhaka',
+          settings: mockOrg.settings,
+        });
+
+      // 1st update fails with P2022, fallback JSONB update succeeds
+      mockPrisma.organization.update
+        .mockRejectedValueOnce(p2022Error)
+        .mockResolvedValueOnce({
+          id: 'org-uuid-1',
+          name: 'BisTech',
+          slug: 'bistech',
+          timezone: 'Asia/Dhaka',
+          settings: {
+            ...mockOrg.settings,
+            allowedOfficeIps: ['202.83.124.78'],
+          },
+        });
+
+      const saved = await service.updateSettings(
+        'org-uuid-1',
+        { allowedOfficeIps: ['202.83.124.78'] },
+        adminCaller,
+        '202.83.124.78',
+      );
+      expect(saved.allowedOfficeIps).toEqual(['202.83.124.78']);
+      expect(saved.ipRestrictionEnabled).toBe(true);
+
+      // Subsequent GET (after reload) still reads persisted IPs from settings JSONB
+      mockPrisma.organization.findUnique
+        .mockRejectedValueOnce(p2022Error)
+        .mockResolvedValueOnce({
+          id: 'org-uuid-1',
+          name: 'BisTech',
+          slug: 'bistech',
+          timezone: 'Asia/Dhaka',
+          settings: {
+            ...mockOrg.settings,
+            allowedOfficeIps: ['202.83.124.78'],
+          },
+        });
+
+      const reloaded = await service.getSettings('org-uuid-1', adminCaller, '202.83.124.78');
+      expect(reloaded.allowedOfficeIps).toEqual(['202.83.124.78']);
+      expect(reloaded.ipRestrictionEnabled).toBe(true);
     });
 
     it('allows super_admin to update settings and timezone and logs audit with previous and updated timezone', async () => {
