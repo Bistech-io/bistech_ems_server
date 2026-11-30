@@ -573,6 +573,14 @@ export class EmployeesService {
         where: { organizationId_id: { organizationId: orgId, id } },
         select: {
           id: true,
+          userId: true,
+          firstName: true,
+          lastName: true,
+          workEmail: true,
+          phone: true,
+          employmentType: true,
+          employmentStatus: true,
+          joiningDate: true,
           departmentId: true,
           designationId: true,
         },
@@ -635,13 +643,61 @@ export class EmployeesService {
         }
       }
 
+      const nextFirstName = dto.firstName ?? existing.firstName;
+      const nextLastName = dto.lastName ?? existing.lastName;
+      const nextWorkEmail = dto.workEmail ?? existing.workEmail;
+      const nextPhone = dto.phone !== undefined ? dto.phone : existing.phone;
+      const nextEmploymentType =
+        (dto.employmentType as EmploymentType | undefined) ?? existing.employmentType;
+      const nextEmploymentStatus =
+        (dto.employmentStatus as EmploymentStatus | undefined) ?? existing.employmentStatus;
+      const nextJoiningDate = dto.joiningDate
+        ? new Date(`${dto.joiningDate}T00:00:00Z`)
+        : existing.joiningDate;
+
+      if (dto.workEmail && dto.workEmail !== existing.workEmail) {
+        const duplicateEmail = await tx.employee.findFirst({
+          where: {
+            organizationId: orgId,
+            workEmail: { equals: dto.workEmail, mode: 'insensitive' },
+            id: { not: id },
+          },
+          select: { id: true },
+        });
+        if (duplicateEmail) {
+          throw new ConflictException({
+            code: 'CONFLICT',
+            message: 'Another employee already uses this work email',
+          });
+        }
+      }
+
       await tx.employee.update({
         where: { organizationId_id: { organizationId: orgId, id } },
         data: {
+          firstName: nextFirstName,
+          lastName: nextLastName,
+          workEmail: nextWorkEmail,
+          phone: nextPhone,
+          employmentType: nextEmploymentType,
+          employmentStatus: nextEmploymentStatus,
+          joiningDate: nextJoiningDate,
           departmentId: nextDepartmentId,
           designationId: nextDesignationId,
         },
       });
+
+      if (
+        nextFirstName !== existing.firstName ||
+        nextLastName !== existing.lastName
+      ) {
+        await tx.user.update({
+          where: { id: existing.userId },
+          data: {
+            displayName: `${nextFirstName} ${nextLastName}`.trim(),
+          },
+        });
+      }
 
       const today = new Date();
       if (nextDepartmentId !== existing.departmentId) {
