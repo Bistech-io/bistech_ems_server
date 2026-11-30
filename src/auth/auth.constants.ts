@@ -1,5 +1,19 @@
+function resolveJwtSecret(): string {
+  const secret = process.env.JWT_SECRET?.trim();
+  const isStrictProd =
+    process.env.NODE_ENV === 'production' && process.env.SKIP_ENV_VALIDATION !== 'true';
+
+  if (isStrictProd && (!secret || Buffer.byteLength(secret, 'utf8') < 32)) {
+    throw new Error(
+      'Missing or weak JWT_SECRET in production. Provide a secret of at least 32 bytes.',
+    );
+  }
+
+  return secret || 'bistech-ems-super-secret-key-32-bytes-minimum!';
+}
+
 export const AUTH_CONSTANTS = {
-  JWT_SECRET: process.env.JWT_SECRET || 'bistech-ems-super-secret-key-32-bytes-minimum!',
+  JWT_SECRET: resolveJwtSecret(),
   JWT_EXPIRES_IN: '12h',
   REFRESH_TOKEN_DAYS: 7,
   ABSOLUTE_SESSION_DAYS: 30,

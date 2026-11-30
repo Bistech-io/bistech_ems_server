@@ -117,17 +117,24 @@ cp .env.example .env
 ```
 
 ```env
-DATABASE_URL="postgresql://user:password@localhost:5432/bistech_ems"
-CLOUDINARY_URL="cloudinary://<api_key>:<api_secret>@<cloud_name>"
+DATABASE_URL="postgresql://user:password@ep-example-pooler.region.aws.neon.tech/neondb?sslmode=require"
+DATABASE_URL_UNPOOLED="postgresql://user:password@ep-example.region.aws.neon.tech/neondb?sslmode=require"
 JWT_SECRET="your-32-byte-minimum-secret"
+NODE_ENV="development"
 PORT=4000
 ```
 
 ### 3. Generate Prisma Client & Run Migrations
 
 ```bash
+# Development
 npm run prisma:generate
 npm run prisma:migrate
+npm run seed:dev
+
+# Clean Production Neon Database Initialization
+npm run prisma:migrate:deploy
+BOOTSTRAP_ADMIN_EMAIL="admin@yourcompany.com" BOOTSTRAP_ADMIN_PASSWORD="YourStrongPassword#123" npm run seed:prod
 ```
 
 ### 4. Start the Server
@@ -159,7 +166,10 @@ The API will be available at `http://localhost:4000/api/v1`.
 | `npm run test:e2e` | Run end-to-end Vitest suite |
 | `npm run prisma:generate` | Regenerate Prisma Client |
 | `npm run prisma:migrate` | Run Prisma database migrations (`migrate dev`) |
+| `npm run prisma:migrate:deploy` | Apply committed migrations in production (`migrate deploy`) |
 | `npm run prisma:studio` | Open Prisma Studio |
+| `npm run seed:prod` | Idempotently seed 32 permissions, org, 4 system roles, and initial Super Admin |
+| `npm run seed:dev` | Development fixture seed (includes demo accounts — blocked in production) |
 
 ---
 

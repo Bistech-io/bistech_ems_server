@@ -23,7 +23,10 @@
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
-    "prisma:studio": "prisma studio"
+    "prisma:migrate:deploy": "prisma migrate deploy",
+    "prisma:studio": "prisma studio",
+    "seed:prod": "tsx src/database/seeds/seed-prod.ts",
+    "seed:dev": "tsx src/database/seeds/seed-bootstrap.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",
