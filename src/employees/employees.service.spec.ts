@@ -7,6 +7,7 @@ import type { AuthenticatedUser } from '../auth/auth.guard.js';
 describe('EmployeesService', () => {
   let service: EmployeesService;
   let mockPrisma: any;
+  let mockTx: any;
 
   beforeEach(() => {
     mockPrisma = {
@@ -14,7 +15,7 @@ describe('EmployeesService', () => {
       designation: { findUnique: vi.fn(), findFirst: vi.fn() },
       user: { findUnique: vi.fn() },
       $transaction: vi.fn(async (cb) => {
-        const tx = {
+        mockTx = {
           organization: {
             findUniqueOrThrow: vi.fn().mockResolvedValue({
               id: 'org-1',
@@ -51,7 +52,7 @@ describe('EmployeesService', () => {
           employeeEmploymentHistory: { create: vi.fn().mockResolvedValue({}) },
           auditLog: { create: vi.fn().mockResolvedValue({}) },
         };
-        return cb(tx);
+        return cb(mockTx);
       }),
     };
 
@@ -87,6 +88,7 @@ describe('EmployeesService', () => {
         designationId: 'desig-1',
         employmentType: 'full_time',
         joiningDate: '2026-11-23',
+        roles: ['employee'],
       },
       caller,
     );
@@ -95,6 +97,19 @@ describe('EmployeesService', () => {
     expect(res.fullName).toBe('Test Employee');
     expect(res.employeeCode).toBe('BST-1010');
     expect(res.designation.title).toBe('Junior HR');
+    expect(mockTx.organization.findUniqueOrThrow).toHaveBeenCalledWith({
+      where: { id: 'org-1' },
+      select: {
+        id: true,
+        employeeCodePrefix: true,
+        lastEmployeeNumber: true,
+      },
+    });
+    expect(mockTx.organization.update).toHaveBeenCalledWith({
+      where: { id: 'org-1' },
+      data: { lastEmployeeNumber: 1010 },
+      select: { id: true },
+    });
   });
 
   it('hides out-of-scope employee records with 404 NOT_FOUND for employee role', async () => {

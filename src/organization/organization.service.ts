@@ -190,6 +190,21 @@ export class OrganizationService {
         : {}),
     };
 
+    const baseOrgSelect = {
+      id: true,
+      name: true,
+      slug: true,
+      timezone: true,
+      settings: true,
+    } as const;
+
+    const fullOrgSelect = {
+      ...baseOrgSelect,
+      allowedOfficeIps: true,
+    } as const;
+
+    const isUpdatingOfficeIps = dto.allowedOfficeIps !== undefined;
+
     let updatedOrg: {
       timezone: string;
       name: string;
@@ -201,6 +216,7 @@ export class OrganizationService {
       updatedOrg = await this.prisma.organization.update({
         where: { id: organizationId },
         data: updateData,
+        select: isUpdatingOfficeIps ? fullOrgSelect : baseOrgSelect,
       });
     } catch (err) {
       if (!isMissingAllowedOfficeIpsColumnError(err)) throw err;
@@ -208,6 +224,7 @@ export class OrganizationService {
       updatedOrg = await this.prisma.organization.update({
         where: { id: organizationId },
         data: updateData,
+        select: fullOrgSelect,
       });
     }
 

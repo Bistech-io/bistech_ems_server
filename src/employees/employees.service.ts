@@ -139,6 +139,11 @@ export class EmployeesService {
       // 6.1 Lock organization and generate next employee number (BST-1001, BST-1002, etc.)
       const org = await tx.organization.findUniqueOrThrow({
         where: { id: orgId },
+        select: {
+          id: true,
+          employeeCodePrefix: true,
+          lastEmployeeNumber: true,
+        },
       });
 
       const nextNumber = org.lastEmployeeNumber < 1000 ? 1001 : org.lastEmployeeNumber + 1;
@@ -147,6 +152,7 @@ export class EmployeesService {
       await tx.organization.update({
         where: { id: orgId },
         data: { lastEmployeeNumber: nextNumber },
+        select: { id: true },
       });
 
       // 6.2 Create User
