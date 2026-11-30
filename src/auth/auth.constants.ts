@@ -1,5 +1,42 @@
+import { createHash, createHmac } from 'node:crypto';
+
+const DEFAULT_FALLBACK_JWT_SECRET =
+  'bistech-ems-super-secret-key-32-bytes-minimum!';
+
+export function resolveJwtSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const configured =
+    env.JWT_SECRET?.trim() ||
+    env.JWT_ACCESS_SECRET?.trim() ||
+    env.AUTH_SECRET?.trim() ||
+    env.NEXTAUTH_SECRET?.trim();
+
+  if (configured) {
+    if (Buffer.byteLength(configured, 'utf8') >= 32) {
+      return configured;
+    }
+    // Stretch shorter configured secrets deterministically to a 256-bit key for HS256
+    return createHash('sha256').update(configured, 'utf8').digest('hex');
+  }
+
+  // Derive a stable environment-scoped 256-bit key when no explicit JWT_SECRET is set
+  // so Vercel Preview/Production serverless instances stay consistent without crashing on boot.
+  const dbUrl = env.DATABASE_URL?.trim();
+  if (dbUrl) {
+    if (env.NODE_ENV === 'production') {
+      console.warn(
+        '[Auth] JWT_SECRET is not set; using deterministic derived signing key. Configure a 32+ byte JWT_SECRET in production for key rotation.',
+      );
+    }
+    return createHmac('sha256', 'bistech-ems-jwt-signing-key-v1')
+      .update(dbUrl, 'utf8')
+      .digest('hex');
+  }
+
+  return DEFAULT_FALLBACK_JWT_SECRET;
+}
+
 export const AUTH_CONSTANTS = {
-  JWT_SECRET: process.env.JWT_SECRET || 'bistech-ems-super-secret-key-32-bytes-minimum!',
+  JWT_SECRET: resolveJwtSecret(),
   JWT_EXPIRES_IN: '12h',
   REFRESH_TOKEN_DAYS: 7,
   ABSOLUTE_SESSION_DAYS: 30,

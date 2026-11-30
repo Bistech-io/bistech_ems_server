@@ -18,6 +18,9 @@ export interface OrganizationSettingsData {
   timezone: string;
   name: string;
   slug: string;
+  allowedOfficeIps: string[];
+  ipRestrictionEnabled: boolean;
+  currentIp: string | null;
 }
 
 const DEFAULT_SCHEDULE_SETTINGS = {
@@ -27,14 +30,96 @@ const DEFAULT_SCHEDULE_SETTINGS = {
   weekendDays: [5, 6],
 };
 
+const ORG_SECURITY_ADMIN_ROLES = new Set([
+  'super_admin',
+  'admin',
+  'hr_manager',
+  'hr',
+]);
+
+function canManageOrganizationSettings(caller: AuthenticatedUser): boolean {
+  if (hasPermission(caller, 'org.settings.manage', 'org')) {
+    return true;
+  }
+  return caller.roles.some((role) =>
+    ORG_SECURITY_ADMIN_ROLES.has(role.trim().toLowerCase()),
+  );
+}
+
+function isMissingAllowedOfficeIpsColumnError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const record = err as { code?: unknown; message?: unknown };
+  if (record.code === 'P2022') return true;
+  return (
+    typeof record.message === 'string' &&
+    record.message.includes('allowed_office_ips')
+  );
+}
+
+function extractIpsFromSettingsJson(settings: unknown): string[] {
+  if (!settings || typeof settings !== 'object') return [];
+  const raw = (settings as Record<string, unknown>).allowedOfficeIps;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+}
+
+function resolveEffectiveOfficeIps(
+  columnIps: unknown,
+  settings: unknown,
+): string[] {
+  const fromColumn = Array.isArray(columnIps)
+    ? columnIps.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
+  if (fromColumn.length > 0) {
+    return fromColumn;
+  }
+  return extractIpsFromSettingsJson(settings);
+}
+
 @Injectable()
 export class OrganizationService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async getSettings(organizationId: string): Promise<OrganizationSettingsData> {
-    const org = await this.prisma.organization.findUnique({
-      where: { id: organizationId },
-    });
+  private async ensureAllowedOfficeIpsColumn(): Promise<boolean> {
+    try {
+      await this.prisma.$executeRawUnsafe(
+        `ALTER TABLE "organizations" ADD COLUMN IF NOT EXISTS "allowed_office_ips" TEXT[] NOT NULL DEFAULT '{}'::text[]`,
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async findOrgWithIpFallback(organizationId: string) {
+    try {
+      return await this.prisma.organization.findUnique({
+        where: { id: organizationId },
+      });
+    } catch (err) {
+      if (!isMissingAllowedOfficeIpsColumnError(err)) throw err;
+      const org = await this.prisma.organization.findUnique({
+        where: { id: organizationId },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          timezone: true,
+          settings: true,
+        },
+      });
+      return org
+        ? { ...org, allowedOfficeIps: extractIpsFromSettingsJson(org.settings) }
+        : null;
+    }
+  }
+
+  async getSettings(
+    organizationId: string,
+    caller?: AuthenticatedUser,
+    clientIp: string | null = null,
+  ): Promise<OrganizationSettingsData> {
+    const org = await this.findOrgWithIpFallback(organizationId);
 
     if (!org) {
       throw new NotFoundException({
@@ -44,6 +129,8 @@ export class OrganizationService {
     }
 
     const rawSettings = (org.settings as Record<string, unknown>) || {};
+    const storedIps = resolveEffectiveOfficeIps(org.allowedOfficeIps, org.settings);
+    const canViewIps = !caller || canManageOrganizationSettings(caller);
 
     return {
       workStart:
@@ -64,6 +151,9 @@ export class OrganizationService {
       timezone: org.timezone,
       name: org.name,
       slug: org.slug,
+      allowedOfficeIps: canViewIps ? storedIps : [],
+      ipRestrictionEnabled: storedIps.length > 0,
+      currentIp: canViewIps ? clientIp : null,
     };
   }
 
@@ -71,17 +161,16 @@ export class OrganizationService {
     organizationId: string,
     dto: UpdateOrganizationSettingsDto,
     caller: AuthenticatedUser,
+    clientIp: string | null = null,
   ): Promise<OrganizationSettingsData> {
-    if (!hasPermission(caller, 'org.settings.manage', 'org')) {
+    if (!canManageOrganizationSettings(caller)) {
       throw new ForbiddenException({
         code: 'FORBIDDEN',
         message: 'You do not have permission to update organization settings',
       });
     }
 
-    const org = await this.prisma.organization.findUnique({
-      where: { id: organizationId },
-    });
+    const org = await this.findOrgWithIpFallback(organizationId);
 
     if (!org) {
       throw new NotFoundException({
@@ -91,12 +180,16 @@ export class OrganizationService {
     }
 
     const currentSettings = (org.settings as Record<string, unknown>) || {};
+    const currentAllowedIps = resolveEffectiveOfficeIps(org.allowedOfficeIps, org.settings);
     const updatedSettings = {
       ...currentSettings,
       ...(dto.workStart !== undefined ? { workStart: dto.workStart } : {}),
       ...(dto.graceMinutes !== undefined ? { graceMinutes: dto.graceMinutes } : {}),
       ...(dto.workEnd !== undefined ? { workEnd: dto.workEnd } : {}),
       ...(dto.weekendDays !== undefined ? { weekendDays: dto.weekendDays } : {}),
+      ...(dto.allowedOfficeIps !== undefined
+        ? { allowedOfficeIps: dto.allowedOfficeIps }
+        : {}),
     };
 
     const finalWorkStart =
@@ -117,13 +210,70 @@ export class OrganizationService {
       });
     }
 
-    const updatedOrg = await this.prisma.organization.update({
-      where: { id: organizationId },
-      data: {
-        settings: updatedSettings as Prisma.InputJsonValue,
-        ...(dto.timezone !== undefined ? { timezone: dto.timezone } : {}),
-      },
-    });
+    const baseUpdateData: Prisma.OrganizationUpdateInput = {
+      settings: updatedSettings as Prisma.InputJsonValue,
+      ...(dto.timezone !== undefined ? { timezone: dto.timezone } : {}),
+    };
+
+    const updateData: Prisma.OrganizationUpdateInput = {
+      ...baseUpdateData,
+      ...(dto.allowedOfficeIps !== undefined
+        ? { allowedOfficeIps: dto.allowedOfficeIps }
+        : {}),
+    };
+
+    const baseOrgSelect = {
+      id: true,
+      name: true,
+      slug: true,
+      timezone: true,
+      settings: true,
+    } as const;
+
+    const fullOrgSelect = {
+      ...baseOrgSelect,
+      allowedOfficeIps: true,
+    } as const;
+
+    const isUpdatingOfficeIps = dto.allowedOfficeIps !== undefined;
+
+    let updatedOrg: {
+      timezone: string;
+      name: string;
+      slug: string;
+      allowedOfficeIps?: string[];
+      settings?: unknown;
+    };
+
+    try {
+      updatedOrg = await this.prisma.organization.update({
+        where: { id: organizationId },
+        data: updateData,
+        select: isUpdatingOfficeIps ? fullOrgSelect : baseOrgSelect,
+      });
+    } catch (err) {
+      if (!isMissingAllowedOfficeIpsColumnError(err)) throw err;
+      const columnAdded = await this.ensureAllowedOfficeIpsColumn();
+      if (columnAdded && isUpdatingOfficeIps) {
+        updatedOrg = await this.prisma.organization.update({
+          where: { id: organizationId },
+          data: updateData,
+          select: fullOrgSelect,
+        });
+      } else {
+        // Persist in organizations.settings JSONB when DB lacks column / DDL privileges
+        updatedOrg = await this.prisma.organization.update({
+          where: { id: organizationId },
+          data: baseUpdateData,
+          select: baseOrgSelect,
+        });
+      }
+    }
+
+    const finalAllowedIps =
+      dto.allowedOfficeIps !== undefined
+        ? dto.allowedOfficeIps
+        : resolveEffectiveOfficeIps(updatedOrg.allowedOfficeIps, updatedOrg.settings ?? updatedSettings);
 
     // Write audit log entry
     await this.prisma.auditLog.create({
@@ -133,14 +283,21 @@ export class OrganizationService {
         action: 'organization.settings.updated',
         entityType: 'organization',
         entityId: organizationId,
+        ipAddress: clientIp ?? undefined,
         metadata: {
           previous: {
             ...currentSettings,
             timezone: org.timezone,
+            ...(dto.allowedOfficeIps !== undefined
+              ? { allowedOfficeIps: currentAllowedIps }
+              : {}),
           },
           updated: {
             ...updatedSettings,
             timezone: updatedOrg.timezone,
+            ...(dto.allowedOfficeIps !== undefined
+              ? { allowedOfficeIps: finalAllowedIps }
+              : {}),
           },
         } as Prisma.InputJsonValue,
       },
@@ -154,6 +311,9 @@ export class OrganizationService {
       timezone: updatedOrg.timezone,
       name: updatedOrg.name,
       slug: updatedOrg.slug,
+      allowedOfficeIps: finalAllowedIps,
+      ipRestrictionEnabled: finalAllowedIps.length > 0,
+      currentIp: clientIp,
     };
   }
 }
