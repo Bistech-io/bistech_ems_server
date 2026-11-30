@@ -142,13 +142,26 @@ export class AttendanceRepository {
       return null;
     }
 
+    const columnIps = Array.isArray(employee.organization.allowedOfficeIps)
+      ? employee.organization.allowedOfficeIps.filter(
+          (item): item is string => typeof item === 'string' && item.trim().length > 0,
+        )
+      : [];
+    const settingsObj =
+      employee.organization.settings && typeof employee.organization.settings === 'object'
+        ? (employee.organization.settings as Record<string, unknown>)
+        : null;
+    const settingsIps = Array.isArray(settingsObj?.allowedOfficeIps)
+      ? settingsObj.allowedOfficeIps.filter(
+          (item): item is string => typeof item === 'string' && item.trim().length > 0,
+        )
+      : [];
+
     return {
       organizationId: employee.organizationId,
       timezone: employee.organization.timezone,
       settings: employee.organization.settings,
-      allowedOfficeIps: Array.isArray(employee.organization.allowedOfficeIps)
-        ? employee.organization.allowedOfficeIps
-        : [],
+      allowedOfficeIps: columnIps.length > 0 ? columnIps : settingsIps,
       employeeId: employee.id,
       employmentStatus: employee.employmentStatus,
       joiningDate: employee.joiningDate,
