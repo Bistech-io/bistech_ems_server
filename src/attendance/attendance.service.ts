@@ -604,6 +604,9 @@ export class AttendanceService {
       id: record.id,
       workDate: toIsoDateString(record.workDate),
       checkInAt: record.checkInAt ? record.checkInAt.toISOString() : null,
+      ...(record.checkOutAt !== undefined
+        ? { checkOutAt: record.checkOutAt ? record.checkOutAt.toISOString() : null }
+        : {}),
       status: record.status,
       source: record.source,
       lateMinutes: record.lateMinutes,
