@@ -54,6 +54,11 @@ describe('AuthService', () => {
       await expect(
         authService.login({ username: 'admin', password: 'Password123!' }),
       ).rejects.toThrow(UnauthorizedException);
+
+      expect(mockPrisma.organization.findUnique).toHaveBeenCalledWith({
+        where: { slug: 'bistech' },
+        select: { id: true },
+      });
     });
 
     it('throws INVALID_CREDENTIALS if user is not found', async () => {

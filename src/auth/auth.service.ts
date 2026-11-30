@@ -58,6 +58,7 @@ export class AuthService {
     // 1. Resolve organization
     const org = await this.prisma.organization.findUnique({
       where: { slug: orgSlug },
+      select: { id: true },
     });
 
     if (!org) {
@@ -453,6 +454,7 @@ export class AuthService {
 
     const org = await this.prisma.organization.findUnique({
       where: { slug: orgSlug },
+      select: { id: true },
     });
 
     if (!org) {
@@ -543,6 +545,7 @@ export class AuthService {
 
     const org = await this.prisma.organization.findUnique({
       where: { slug: orgSlug },
+      select: { id: true },
     });
 
     if (!org) {

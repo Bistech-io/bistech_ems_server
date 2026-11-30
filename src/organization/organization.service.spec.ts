@@ -151,6 +151,13 @@ describe('OrganizationService', () => {
             weekendDays: [5, 6],
           },
         },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          timezone: true,
+          settings: true,
+        },
       });
 
       expect(mockPrisma.auditLog.create).toHaveBeenCalledWith({
@@ -225,6 +232,14 @@ describe('OrganizationService', () => {
         data: expect.objectContaining({
           allowedOfficeIps: ['203.0.113.42', '103.45.20.0/24'],
         }),
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          timezone: true,
+          settings: true,
+          allowedOfficeIps: true,
+        },
       });
       expect(mockPrisma.auditLog.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
@@ -280,6 +295,13 @@ describe('OrganizationService', () => {
             weekendDays: [5, 6],
           },
           timezone: 'Asia/Dubai',
+        },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          timezone: true,
+          settings: true,
         },
       });
 

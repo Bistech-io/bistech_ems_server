@@ -9,6 +9,7 @@ let cachedServer;
 
 async function bootstrapServer() {
   const expressApp = express();
+  expressApp.set('trust proxy', 1);
   const adapter = new ExpressAdapter(expressApp);
   const app = await NestFactory.create(AppModule, adapter);
 
