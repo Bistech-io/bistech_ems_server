@@ -392,27 +392,42 @@ export class AttendanceRepository {
       return [];
     }
 
-    return this.prisma.attendanceRecord.findMany({
-      where: {
-        organizationId,
-        employeeId: { in: employeeIds },
-        workDate: {
-          gte: new Date(`${fromIso}T00:00:00Z`),
-          lte: new Date(`${toIso}T00:00:00Z`),
+    const where = {
+      organizationId,
+      employeeId: { in: employeeIds },
+      workDate: {
+        gte: new Date(`${fromIso}T00:00:00Z`),
+        lte: new Date(`${toIso}T00:00:00Z`),
+      },
+    };
+    const baseSelect = {
+      id: true,
+      employeeId: true,
+      workDate: true,
+      checkInAt: true,
+      status: true,
+      source: true,
+      lateMinutes: true,
+      note: true,
+    } as const;
+
+    try {
+      return await this.prisma.attendanceRecord.findMany({
+        where,
+        orderBy: [{ workDate: 'desc' }],
+        select: {
+          ...baseSelect,
+          checkOutAt: true,
         },
-      },
-      orderBy: [{ workDate: 'desc' }],
-      select: {
-        id: true,
-        employeeId: true,
-        workDate: true,
-        checkInAt: true,
-        status: true,
-        source: true,
-        lateMinutes: true,
-        note: true,
-      },
-    });
+      });
+    } catch (err) {
+      if (!isMissingAttendanceSecurityColumnError(err)) throw err;
+      return this.prisma.attendanceRecord.findMany({
+        where,
+        orderBy: [{ workDate: 'desc' }],
+        select: baseSelect,
+      });
+    }
   }
 
   async findFirstCheckInDate(
@@ -469,32 +484,46 @@ export class AttendanceRepository {
     organizationId: string,
     recordId: string,
   ): Promise<StoredAttendanceWithEmployee | null> {
-    return this.prisma.attendanceRecord.findFirst({
-      where: {
-        organizationId,
-        id: recordId,
-      },
-      select: {
-        id: true,
-        employeeId: true,
-        workDate: true,
-        checkInAt: true,
-        status: true,
-        source: true,
-        lateMinutes: true,
-        note: true,
-        employee: {
-          select: {
-            id: true,
-            userId: true,
-            employeeCode: true,
-            firstName: true,
-            lastName: true,
-            department: { select: { id: true, name: true } },
-            designation: { select: { id: true, title: true } },
-          },
+    const where = {
+      organizationId,
+      id: recordId,
+    };
+    const baseSelect = {
+      id: true,
+      employeeId: true,
+      workDate: true,
+      checkInAt: true,
+      status: true,
+      source: true,
+      lateMinutes: true,
+      note: true,
+      employee: {
+        select: {
+          id: true,
+          userId: true,
+          employeeCode: true,
+          firstName: true,
+          lastName: true,
+          department: { select: { id: true, name: true } },
+          designation: { select: { id: true, title: true } },
         },
       },
-    });
+    } as const;
+
+    try {
+      return await this.prisma.attendanceRecord.findFirst({
+        where,
+        select: {
+          ...baseSelect,
+          checkOutAt: true,
+        },
+      });
+    } catch (err) {
+      if (!isMissingAttendanceSecurityColumnError(err)) throw err;
+      return this.prisma.attendanceRecord.findFirst({
+        where,
+        select: baseSelect,
+      });
+    }
   }
 }

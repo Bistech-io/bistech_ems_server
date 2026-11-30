@@ -139,6 +139,7 @@ describe('AttendanceService', () => {
           employeeId: EMP_ID,
           workDate: new Date('2026-11-17T00:00:00Z'),
           checkInAt: new Date('2026-11-17T03:00:00Z'),
+          checkOutAt: new Date('2026-11-17T11:30:00Z'),
           status: 'present',
           source: 'web',
           lateMinutes: 0,
@@ -166,6 +167,8 @@ describe('AttendanceService', () => {
     expect(result.meta.total).toBe(2);
     expect(result.items[0]).toMatchObject({
       workDate: '2026-11-17',
+      checkInAt: '2026-11-17T03:00:00.000Z',
+      checkOutAt: '2026-11-17T11:30:00.000Z',
       status: 'present',
       isDerived: false,
     });
