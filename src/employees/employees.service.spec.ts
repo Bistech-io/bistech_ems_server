@@ -88,6 +88,7 @@ describe('EmployeesService', () => {
         designationId: 'desig-1',
         employmentType: 'full_time',
         joiningDate: '2026-11-23',
+        roles: ['employee'],
       },
       caller,
     );
