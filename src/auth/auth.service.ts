@@ -2,7 +2,6 @@ import {
   Injectable,
   Optional,
   UnauthorizedException,
-  ForbiddenException,
   BadRequestException,
   UnprocessableEntityException,
 } from '@nestjs/common';
