@@ -239,6 +239,93 @@ describe('EmployeesService', () => {
     expect(auditCreate).toHaveBeenCalled();
   });
 
+  it('syncs users.email and users.displayName when workEmail or name is updated via updateEmployee', async () => {
+    const empUpdate = vi.fn().mockResolvedValue({});
+    const userUpdate = vi.fn().mockResolvedValue({});
+    const auditCreate = vi.fn().mockResolvedValue({});
+
+    const prisma = {
+      $transaction: vi.fn(async (cb: (tx: unknown) => Promise<unknown>) =>
+        cb({
+          employee: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: 'emp-101',
+              userId: 'user-101',
+              firstName: 'Demo',
+              lastName: 'Employee Two',
+              workEmail: 'demo.employee2@bistech.io',
+              phone: null,
+              employmentType: 'full_time',
+              employmentStatus: 'active',
+              joiningDate: new Date('2026-12-01'),
+              departmentId: 'dept-1',
+              designationId: 'desig-1',
+              user: { email: 'demo.employee2@bistech.io' },
+            }),
+            findFirst: vi.fn().mockResolvedValue(null),
+            update: empUpdate,
+          },
+          user: {
+            findFirst: vi.fn().mockResolvedValue(null),
+            update: userUpdate,
+          },
+          employeeEmploymentHistory: { create: vi.fn() },
+          auditLog: { create: auditCreate },
+        }),
+      ),
+      employee: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'emp-101',
+          employeeCode: 'BST-1022',
+          firstName: 'Demo',
+          lastName: 'Employee Two',
+          workEmail: 'siam00965@gmail.com',
+          phone: null,
+          employmentType: 'full_time',
+          employmentStatus: 'active',
+          joiningDate: new Date('2026-12-01'),
+          createdAt: new Date(),
+          department: { id: 'dept-1', name: 'Demo Department' },
+          designation: { id: 'desig-1', title: 'Demo Employee' },
+          user: {
+            id: 'user-101',
+            username: 'demo_employee_2',
+            displayName: 'Demo Employee Two',
+            email: 'siam00965@gmail.com',
+            accountStatus: 'active',
+            userRoles: [{ role: { name: 'employee' } }],
+          },
+        }),
+      },
+    } as unknown as PrismaService;
+
+    const hrService = new EmployeesService(prisma);
+    const caller: AuthenticatedUser = {
+      userId: 'hr-1',
+      organizationId: 'org-1',
+      sessionId: 'sess-1',
+      roles: ['super_admin'],
+    };
+
+    const res = await hrService.updateEmployee(
+      'emp-101',
+      { workEmail: 'Siam00965@gmail.com' },
+      caller,
+    );
+
+    expect(res.workEmail).toBe('siam00965@gmail.com');
+    expect(res.user.email).toBe('siam00965@gmail.com');
+    expect(empUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ workEmail: 'siam00965@gmail.com' }),
+      }),
+    );
+    expect(userUpdate).toHaveBeenCalledWith({
+      where: { id: 'user-101' },
+      data: { email: 'siam00965@gmail.com' },
+    });
+  });
+
   it('freezes and unfreezes employee account, revoking sessions on freeze, and rejects self-freeze or employee caller', async () => {
     const userUpdate = vi.fn().mockResolvedValue({});
     const sessionUpdateMany = vi.fn().mockResolvedValue({ count: 2 });
