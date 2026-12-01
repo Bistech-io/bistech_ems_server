@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DIGITS_ONLY_RE = /^\d+$/;
 const emptyToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
 
 export const updateEmployeeProfileSchema = z
@@ -17,7 +18,16 @@ export const updateEmployeeProfileSchema = z
       emptyToNull,
       z.string().trim().email('personalEmail must be a valid email').nullable().optional(),
     ),
-    personalPhone: z.preprocess(emptyToNull, z.string().trim().max(30).nullable().optional()),
+    personalPhone: z.preprocess(
+      emptyToNull,
+      z
+        .string()
+        .trim()
+        .regex(DIGITS_ONLY_RE, 'personalPhone must contain only numbers')
+        .max(30)
+        .nullable()
+        .optional(),
+    ),
     addressLine: z.preprocess(emptyToNull, z.string().trim().max(255).nullable().optional()),
     city: z.preprocess(emptyToNull, z.string().trim().max(100).nullable().optional()),
     countryCode: z.preprocess(
@@ -36,7 +46,13 @@ export const updateEmployeeProfileSchema = z
     ),
     emergencyContactPhone: z.preprocess(
       emptyToNull,
-      z.string().trim().max(30).nullable().optional(),
+      z
+        .string()
+        .trim()
+        .regex(DIGITS_ONLY_RE, 'emergencyContactPhone must contain only numbers')
+        .max(30)
+        .nullable()
+        .optional(),
     ),
     emergencyContactRelation: z.preprocess(
       emptyToNull,
