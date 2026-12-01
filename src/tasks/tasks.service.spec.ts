@@ -6,8 +6,9 @@ import {
 import { vi } from 'vitest';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import type { PrismaService } from '../database/prisma.service.js';
-import type { TasksRepository } from './tasks.repository.js';
+import { TasksRepository } from './tasks.repository.js';
 import { TasksService } from './tasks.service.js';
+import { createTaskSchema } from './dto/task.dto.js';
 
 const ORG_ID = '11111111-1111-1111-1111-111111111111';
 const ADMIN_USER_ID = '22222222-2222-2222-2222-222222222222';
@@ -662,5 +663,27 @@ describe('TasksService', () => {
     expect(auditCreate).toHaveBeenCalled();
     expect(updated.assignmentType).toBe('individual');
     expect(updated.assignments[0]?.id).toBe('new-asg-uuid');
+  });
+
+  it('allows timezone-offset today dueDate while rejecting real past dueDates in createTaskSchema', () => {
+    const yesterdayUtc = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const twoMonthsAgo = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+    expect(
+      createTaskSchema.safeParse({
+        title: 'Timezone today task',
+        priority: 'low',
+        dueDate: yesterdayUtc,
+        assignmentType: 'self',
+      }).success,
+    ).toBe(true);
+
+    const pastCheck = createTaskSchema.safeParse({
+      title: 'Past task',
+      priority: 'low',
+      dueDate: twoMonthsAgo,
+      assignmentType: 'self',
+    });
+    expect(pastCheck.success).toBe(false);
   });
 });

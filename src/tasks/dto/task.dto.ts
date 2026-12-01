@@ -66,12 +66,15 @@ export const createTaskSchema = z
     }
 
     if (data.dueDate) {
-      const todayIso = new Date().toISOString().slice(0, 10);
+      // Allow a 1-day UTC buffer so "today" in negative UTC offsets never fails midnight checks.
+      const minDate = new Date();
+      minDate.setUTCDate(minDate.getUTCDate() - 1);
+      const minIso = minDate.toISOString().slice(0, 10);
       const maxDate = new Date();
       maxDate.setUTCFullYear(maxDate.getUTCFullYear() + 2);
       const maxIso = maxDate.toISOString().slice(0, 10);
 
-      if (data.dueDate < todayIso) {
+      if (data.dueDate < minIso) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['dueDate'],
