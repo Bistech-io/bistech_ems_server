@@ -1,14 +1,37 @@
 import { z } from 'zod';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ALPHA_NAME_RE = /^[A-Za-z\s]+$/;
+const DIGITS_ONLY_RE = /^\d+$/;
 const emptyToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
 
 export const updateEmployeeSchema = z
   .object({
-    firstName: z.string().trim().min(1, 'firstName cannot be empty').max(100).optional(),
-    lastName: z.string().trim().min(1, 'lastName cannot be empty').max(100).optional(),
+    firstName: z
+      .string()
+      .trim()
+      .min(1, 'firstName cannot be empty')
+      .max(100)
+      .regex(ALPHA_NAME_RE, 'firstName must contain only alphabets')
+      .optional(),
+    lastName: z
+      .string()
+      .trim()
+      .min(1, 'lastName cannot be empty')
+      .max(100)
+      .regex(ALPHA_NAME_RE, 'lastName must contain only alphabets')
+      .optional(),
     workEmail: z.string().trim().email('workEmail must be a valid email').optional(),
-    phone: z.preprocess(emptyToNull, z.string().trim().max(30).nullable().optional()),
+    phone: z.preprocess(
+      emptyToNull,
+      z
+        .string()
+        .trim()
+        .regex(DIGITS_ONLY_RE, 'phone must contain only numbers')
+        .max(30)
+        .nullable()
+        .optional(),
+    ),
     employmentType: z.enum(['full_time', 'part_time', 'contract', 'intern']).optional(),
     employmentStatus: z.enum(['active', 'inactive', 'suspended']).optional(),
     joiningDate: z
