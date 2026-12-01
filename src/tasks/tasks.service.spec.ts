@@ -504,4 +504,163 @@ describe('TasksService', () => {
       }),
     ).rejects.toThrow();
   });
+
+  it('includes real assignment IDs and statuses in GET /tasks listTasks response', async () => {
+    const prisma = {
+      task: {
+        count: vi.fn().mockResolvedValue(1),
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: TASK_ID,
+            title: 'Persist status task',
+            description: null,
+            priority: 'high',
+            dueDate: null,
+            assignmentType: 'individual',
+            requiresReview: true,
+            status: 'active',
+            department: { id: DEPT_ID, name: 'Engineering' },
+            team: null,
+            creator: { id: ADMIN_USER_ID, displayName: 'Admin' },
+            assignments: [
+              {
+                id: 'asg-real-uuid',
+                status: 'in_review',
+                employee: {
+                  id: EMP_ID,
+                  employeeCode: 'BST-10003',
+                  firstName: 'Mehedi',
+                  lastName: 'Alam',
+                },
+              },
+            ],
+            createdAt: new Date('2026-11-30T10:00:00Z'),
+          },
+        ]),
+      },
+    } as unknown as PrismaService;
+    const repo = {
+      findCallerEmployeeContext: vi.fn().mockResolvedValue({
+        employeeId: null,
+        departmentId: null,
+        isActive: false,
+        headedDepartmentIds: [],
+      }),
+    } as unknown as TasksRepository;
+
+    const service = new TasksService(prisma, repo);
+    const res = await service.listTasks(SUPER_ADMIN, {
+      sort: 'createdAt',
+      order: 'desc',
+      page: 1,
+      limit: 20,
+    });
+
+    expect(res.items[0]?.assignments).toEqual([
+      {
+        id: 'asg-real-uuid',
+        status: 'in_review',
+        employee: {
+          id: EMP_ID,
+          employeeCode: 'BST-10003',
+          fullName: 'Mehedi Alam',
+        },
+      },
+    ]);
+  });
+
+  it('persists employee assignment via assignTask and converts self tasks to individual', async () => {
+    const taskUpdate = vi.fn().mockResolvedValue({});
+    const asgCreate = vi.fn().mockResolvedValue({ id: 'new-asg-uuid' });
+    const eventCreate = vi.fn().mockResolvedValue({});
+    const notifUpsert = vi.fn().mockResolvedValue({});
+    const auditCreate = vi.fn().mockResolvedValue({});
+
+    const prisma = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          task: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: TASK_ID,
+              title: 'Unassigned self task',
+              priority: 'medium',
+              departmentId: DEPT_ID,
+              assignmentType: 'self',
+              status: 'active',
+              assignments: [{ id: 'old-self-asg', employeeId: 'creator-emp', status: 'todo' }],
+            }),
+            update: taskUpdate,
+          },
+          employee: {
+            findFirst: vi.fn().mockResolvedValue({
+              id: EMP_ID,
+              userId: EMP_USER_ID,
+              departmentId: DEPT_ID,
+              employmentStatus: 'active',
+            }),
+          },
+          taskAssignment: {
+            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+            create: asgCreate,
+          },
+          taskStatusEvent: {
+            createMany: vi.fn().mockResolvedValue({ count: 1 }),
+            create: eventCreate,
+          },
+          notification: { upsert: notifUpsert },
+          auditLog: { create: auditCreate },
+        }),
+      ),
+      task: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: TASK_ID,
+          title: 'Unassigned self task',
+          description: null,
+          priority: 'medium',
+          dueDate: null,
+          assignmentType: 'individual',
+          requiresReview: true,
+          status: 'active',
+          cancelledAt: null,
+          cancelReason: null,
+          department: { id: DEPT_ID, name: 'Engineering' },
+          team: null,
+          creator: { id: ADMIN_USER_ID, displayName: 'Admin', email: 'admin@bistech.io' },
+          assignments: [
+            {
+              id: 'new-asg-uuid',
+              status: 'todo',
+              employee: {
+                id: EMP_ID,
+                employeeCode: 'BST-10003',
+                firstName: 'Mehedi',
+                lastName: 'Alam',
+              },
+            },
+          ],
+          createdAt: new Date('2026-11-30T10:00:00Z'),
+          updatedAt: new Date('2026-11-30T10:05:00Z'),
+        }),
+      },
+    } as unknown as PrismaService;
+    const repo = {
+      findCallerEmployeeContext: vi.fn().mockResolvedValue({
+        employeeId: null,
+        departmentId: null,
+        isActive: false,
+        headedDepartmentIds: [],
+      }),
+    } as unknown as TasksRepository;
+
+    const service = new TasksService(prisma, repo);
+    const updated = await service.assignTask(TASK_ID, { assigneeId: EMP_ID }, SUPER_ADMIN);
+
+    expect(taskUpdate).toHaveBeenCalled();
+    expect(asgCreate).toHaveBeenCalled();
+    expect(eventCreate).toHaveBeenCalled();
+    expect(notifUpsert).toHaveBeenCalled();
+    expect(auditCreate).toHaveBeenCalled();
+    expect(updated.assignmentType).toBe('individual');
+    expect(updated.assignments[0]?.id).toBe('new-asg-uuid');
+  });
 });

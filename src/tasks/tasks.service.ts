@@ -11,6 +11,7 @@ import { hasPermission } from '../auth/permission.utils.js';
 import { isDepartmentHeadRole } from '../auth/role.utils.js';
 import { PrismaService } from '../database/prisma.service.js';
 import type {
+  AssignTaskDto,
   CancelTaskDto,
   CreateTaskDto,
   ListTasksQueryDto,
@@ -211,6 +212,12 @@ export class TasksService {
         },
       });
 
+      const createdAssignments: Array<{
+        id: string;
+        status: string;
+        employee: { id: string; employeeCode: string; fullName: string };
+      }> = [];
+
       for (const assignee of assignees) {
         const assignment = await tx.taskAssignment.create({
           data: {
@@ -219,6 +226,32 @@ export class TasksService {
             employeeId: assignee.employeeId,
             status: 'todo',
           },
+          include: {
+            employee: {
+              select: {
+                id: true,
+                employeeCode: true,
+                firstName: true,
+                lastName: true,
+              },
+            },
+          },
+        });
+
+        createdAssignments.push({
+          id: assignment.id,
+          status: assignment.status ?? 'todo',
+          employee: assignment.employee
+            ? {
+                id: assignment.employee.id,
+                employeeCode: assignment.employee.employeeCode,
+                fullName: `${assignment.employee.firstName} ${assignment.employee.lastName}`.trim(),
+              }
+            : {
+                id: assignee.employeeId,
+                employeeCode: '',
+                fullName: '',
+              },
         });
 
         await tx.taskStatusEvent.create({
@@ -274,6 +307,7 @@ export class TasksService {
         department: task.department,
         team: task.team,
         progress: { done: 0, total: assignees.length },
+        assignments: createdAssignments,
         createdAt: task.createdAt.toISOString(),
       };
 
@@ -377,7 +411,20 @@ export class TasksService {
           department: { select: { id: true, name: true } },
           team: { select: { id: true, name: true } },
           creator: { select: { id: true, displayName: true } },
-          assignments: { select: { status: true } },
+          assignments: {
+            select: {
+              id: true,
+              status: true,
+              employee: {
+                select: {
+                  id: true,
+                  employeeCode: true,
+                  firstName: true,
+                  lastName: true,
+                },
+              },
+            },
+          },
         },
       }),
     ]);
@@ -396,6 +443,17 @@ export class TasksService {
         team: t.team,
         creator: t.creator,
         progress: this.computeProgress(t.assignments),
+        assignments: t.assignments.map((a) => ({
+          id: a.id,
+          status: a.status,
+          employee: a.employee
+            ? {
+                id: a.employee.id,
+                employeeCode: a.employee.employeeCode,
+                fullName: `${a.employee.firstName} ${a.employee.lastName}`.trim(),
+              }
+            : { id: '', employeeCode: '', fullName: '' },
+        })),
         createdAt: t.createdAt.toISOString(),
       })),
       meta: {
@@ -695,6 +753,190 @@ export class TasksService {
         cancelledAssignmentsCount: openAssignments.length,
       };
     });
+  }
+
+  /** Assigns an existing active task to an active employee and returns updated task details. */
+  async assignTask(taskId: string, dto: AssignTaskDto, caller: AuthenticatedUser) {
+    const orgId = caller.organizationId;
+    const isSuperAdmin = hasPermission(caller, 'task.assign', 'org');
+    const isDeptHead =
+      isDepartmentHeadRole(caller.roles) ||
+      (!isSuperAdmin && hasPermission(caller, 'task.assign', 'department'));
+
+    if (!isSuperAdmin && !isDeptHead) {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'Only authorized leaders can assign tasks to employees',
+      });
+    }
+
+    const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
+
+    await this.prisma.$transaction(async (tx) => {
+      const task = await tx.task.findUnique({
+        where: { organizationId_id: { organizationId: orgId, id: taskId } },
+        include: {
+          assignments: {
+            select: { id: true, employeeId: true, status: true },
+          },
+        },
+      });
+
+      if (
+        !task ||
+        (!isSuperAdmin && !callerCtx.headedDepartmentIds.includes(task.departmentId))
+      ) {
+        throw new NotFoundException({
+          code: 'NOT_FOUND',
+          message: 'Task not found',
+        });
+      }
+
+      if (task.status === 'cancelled') {
+        throw new ConflictException({
+          code: 'TASK_CANCELLED',
+          message: 'Cannot assign a cancelled task',
+        });
+      }
+
+      const targetEmp = await tx.employee.findFirst({
+        where: { organizationId: orgId, id: dto.assigneeId },
+        select: {
+          id: true,
+          userId: true,
+          departmentId: true,
+          employmentStatus: true,
+        },
+      });
+
+      if (
+        !targetEmp ||
+        (!isSuperAdmin && !callerCtx.headedDepartmentIds.includes(targetEmp.departmentId))
+      ) {
+        throw new NotFoundException({
+          code: 'NOT_FOUND',
+          message: 'Assignee employee not found',
+        });
+      }
+
+      if (targetEmp.employmentStatus !== 'active') {
+        throw new UnprocessableEntityException({
+          code: 'ASSIGNEE_INACTIVE',
+          message: 'Cannot assign task to an inactive employee',
+        });
+      }
+
+      const existingAssignment = task.assignments.find(
+        (a) => a.employeeId === targetEmp.id,
+      );
+
+      if (task.assignmentType === 'self') {
+        await tx.task.update({
+          where: { organizationId_id: { organizationId: orgId, id: task.id } },
+          data: { assignmentType: 'individual' },
+        });
+
+        const placeholderIds = task.assignments
+          .filter((a) => a.employeeId !== targetEmp.id && a.status === 'todo')
+          .map((a) => a.id);
+
+        if (placeholderIds.length > 0) {
+          await tx.taskAssignment.updateMany({
+            where: { organizationId: orgId, id: { in: placeholderIds } },
+            data: { status: 'cancelled' },
+          });
+          await tx.taskStatusEvent.createMany({
+            data: placeholderIds.map((assignmentId) => ({
+              organizationId: orgId,
+              assignmentId,
+              fromStatus: 'todo',
+              toStatus: 'cancelled',
+              actorUserId: caller.userId,
+            })),
+          });
+        }
+      }
+
+      let assignmentId = existingAssignment?.id;
+      if (existingAssignment && existingAssignment.status === 'cancelled') {
+        await tx.taskAssignment.update({
+          where: {
+            organizationId_id: { organizationId: orgId, id: existingAssignment.id },
+          },
+          data: { status: 'todo', completedAt: null },
+        });
+        await tx.taskStatusEvent.create({
+          data: {
+            organizationId: orgId,
+            assignmentId: existingAssignment.id,
+            fromStatus: 'cancelled',
+            toStatus: 'todo',
+            actorUserId: caller.userId,
+          },
+        });
+      } else if (!existingAssignment) {
+        const createdAsg = await tx.taskAssignment.create({
+          data: {
+            organizationId: orgId,
+            taskId: task.id,
+            employeeId: targetEmp.id,
+            status: 'todo',
+          },
+        });
+        assignmentId = createdAsg.id;
+
+        await tx.taskStatusEvent.create({
+          data: {
+            organizationId: orgId,
+            assignmentId: createdAsg.id,
+            fromStatus: null,
+            toStatus: 'todo',
+            actorUserId: caller.userId,
+          },
+        });
+      }
+
+      if (assignmentId && targetEmp.userId !== caller.userId) {
+        await tx.notification.upsert({
+          where: {
+            userId_dedupeKey: {
+              userId: targetEmp.userId,
+              dedupeKey: `task.assigned:${task.id}:${targetEmp.userId}`,
+            },
+          },
+          update: {
+            title: `New task assigned: ${task.title}`,
+            body: `Priority: ${task.priority}`,
+            readAt: null,
+          },
+          create: {
+            organizationId: orgId,
+            userId: targetEmp.userId,
+            type: 'task.assigned',
+            title: `New task assigned: ${task.title}`,
+            body: `Priority: ${task.priority}`,
+            payload: { taskId: task.id, assignmentId },
+            dedupeKey: `task.assigned:${task.id}:${targetEmp.userId}`,
+          },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          organizationId: orgId,
+          actorUserId: caller.userId,
+          action: 'task.assigned',
+          entityType: 'task',
+          entityId: task.id,
+          metadata: {
+            assigneeId: targetEmp.id,
+            assignmentId,
+          },
+        },
+      });
+    });
+
+    return this.getTaskById(taskId, caller);
   }
 
   async getMyTasks(caller: AuthenticatedUser, query: MyTasksQueryDto) {

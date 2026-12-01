@@ -149,9 +149,19 @@ export class TasksWorkflowService {
     assignmentId: string,
     dto: UpdateAssignmentStatusDto,
     caller: AuthenticatedUser,
+    expectedTaskId?: string,
   ) {
     const orgId = caller.organizationId;
     const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
+    const isOrgManager =
+      caller.roles.includes('super_admin') ||
+      hasPermission(caller, 'task.manage', 'org') ||
+      hasPermission(caller, 'task.review', 'org');
+    const isDeptManager =
+      isDepartmentHeadRole(caller.roles) ||
+      (!isOrgManager &&
+        (hasPermission(caller, 'task.manage', 'department') ||
+          hasPermission(caller, 'task.review', 'department')));
 
     return this.prisma.$transaction(async (tx) => {
       const assignment = await tx.taskAssignment.findUnique({
@@ -159,15 +169,40 @@ export class TasksWorkflowService {
           organizationId_id: { organizationId: orgId, id: assignmentId },
         },
         include: {
-          task: { select: { status: true } },
+          task: {
+            select: {
+              id: true,
+              status: true,
+              departmentId: true,
+              requiresReview: true,
+            },
+          },
         },
       });
 
-      if (
-        !assignment ||
-        (!caller.roles.includes('super_admin') &&
-          callerCtx.employeeId !== assignment.employeeId)
-      ) {
+      if (!assignment) {
+        throw new NotFoundException({
+          code: 'NOT_FOUND',
+          message: 'Task assignment not found',
+        });
+      }
+
+      if (expectedTaskId && assignment.task.id && assignment.task.id !== expectedTaskId) {
+        throw new NotFoundException({
+          code: 'NOT_FOUND',
+          message: 'Task assignment not found',
+        });
+      }
+
+      const isAuthorizedManager =
+        isOrgManager ||
+        (isDeptManager &&
+          Boolean(assignment.task.departmentId) &&
+          callerCtx.headedDepartmentIds.includes(assignment.task.departmentId));
+      const isAssignee =
+        callerCtx.employeeId !== null && callerCtx.employeeId === assignment.employeeId;
+
+      if (!isAuthorizedManager && !isAssignee) {
         throw new NotFoundException({
           code: 'NOT_FOUND',
           message: 'Task assignment not found',
@@ -181,18 +216,48 @@ export class TasksWorkflowService {
         });
       }
 
-      const isSuperAdmin = caller.roles.includes('super_admin');
-      if (!isSuperAdmin) {
-        if (dto.status !== 'todo' && dto.status !== 'in_progress') {
+      if (assignment.status === dto.status) {
+        return {
+          id: assignment.id,
+          status: assignment.status,
+          startedAt: assignment.startedAt ? assignment.startedAt.toISOString() : null,
+          completedAt: assignment.completedAt ? assignment.completedAt.toISOString() : null,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+
+      if (!isAuthorizedManager) {
+        if (dto.status === 'todo' || dto.status === 'in_progress') {
+          assertManualStatusTransition(assignment.status, dto.status);
+        } else if (dto.status === 'in_review') {
+          assertCanSubmitFromStatus(assignment.status);
+        } else if (dto.status === 'done') {
+          if (assignment.task.requiresReview) {
+            throw new ConflictException({
+              code: 'INVALID_TASK_TRANSITION',
+              message:
+                'This task requires review before completion. Move it to In Review or send a review request instead.',
+            });
+          }
+          assertCanSubmitFromStatus(assignment.status);
+        } else {
           throw new ConflictException({
             code: 'INVALID_TASK_TRANSITION',
             message: `Cannot transition task assignment from ${assignment.status} to ${dto.status}`,
           });
         }
-        assertManualStatusTransition(assignment.status, dto.status);
       }
 
       const now = new Date();
+      const nextCompletedAt =
+        dto.status === 'done'
+          ? now
+          : dto.status === 'todo' ||
+              dto.status === 'in_progress' ||
+              dto.status === 'changes_requested'
+            ? null
+            : assignment.completedAt;
+
       const updated = await tx.taskAssignment.update({
         where: {
           organizationId_id: { organizationId: orgId, id: assignmentId },
@@ -203,9 +268,34 @@ export class TasksWorkflowService {
             dto.status === 'in_progress' && !assignment.startedAt
               ? now
               : assignment.startedAt,
-          completedAt: dto.status === 'done' ? now : assignment.completedAt,
+          submittedAt:
+            dto.status === 'in_review' && !assignment.submittedAt
+              ? now
+              : assignment.submittedAt,
+          completedAt: nextCompletedAt,
         },
       });
+
+      if (
+        isAuthorizedManager &&
+        (dto.status === 'done' || dto.status === 'changes_requested') &&
+        tx.taskSubmission &&
+        typeof tx.taskSubmission.updateMany === 'function'
+      ) {
+        await tx.taskSubmission.updateMany({
+          where: {
+            organizationId: orgId,
+            assignmentId: assignment.id,
+            reviewStatus: 'pending',
+          },
+          data: {
+            reviewStatus: dto.status === 'done' ? 'approved' : 'changes_requested',
+            reviewedBy: caller.userId,
+            reviewedAt: now,
+            reviewNote: dto.note ?? null,
+          },
+        });
+      }
 
       await tx.taskStatusEvent.create({
         data: {
@@ -221,6 +311,7 @@ export class TasksWorkflowService {
         id: updated.id,
         status: updated.status,
         startedAt: updated.startedAt ? updated.startedAt.toISOString() : null,
+        completedAt: updated.completedAt ? updated.completedAt.toISOString() : null,
         updatedAt: updated.updatedAt.toISOString(),
       };
     });
@@ -714,6 +805,8 @@ export class TasksWorkflowService {
         assignments: {
           where: { status: { not: 'cancelled' } },
           select: {
+            id: true,
+            status: true,
             employeeId: true,
             employee: { select: { userId: true } },
           },
@@ -863,9 +956,11 @@ export class TasksWorkflowService {
   ) {
     const task = await this.assertCanActOnTask(taskId, caller);
     const orgId = caller.organizationId;
+    const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
 
     return this.prisma.$transaction(async (tx) => {
       const recipientUserIds = new Set<string>();
+      let transitionedStatus: string | undefined;
 
       if (dto.targetRole === 'assignee') {
         if (dto.targetEmployeeId) {
@@ -890,6 +985,54 @@ export class TasksWorkflowService {
         });
         if (dept?.headEmployee && dept.headEmployee.userId !== caller.userId) {
           recipientUserIds.add(dept.headEmployee.userId);
+        }
+
+        const submittable = (
+          task.assignments as Array<{
+            id?: string;
+            status?: 'todo' | 'in_progress' | 'in_review' | 'changes_requested' | 'done' | 'cancelled';
+            employeeId: string;
+          }>
+        ).filter((a) => {
+          const isOpen =
+            a.status === 'todo' ||
+            a.status === 'in_progress' ||
+            a.status === 'changes_requested';
+          if (!isOpen || !a.id) return false;
+          if (callerCtx.employeeId) {
+            return a.employeeId === callerCtx.employeeId;
+          }
+          return true;
+        });
+
+        if (
+          submittable.length > 0 &&
+          tx.taskAssignment &&
+          typeof tx.taskAssignment.updateMany === 'function' &&
+          tx.taskStatusEvent &&
+          typeof tx.taskStatusEvent.createMany === 'function'
+        ) {
+          const now = new Date();
+          await tx.taskAssignment.updateMany({
+            where: {
+              organizationId: orgId,
+              id: { in: submittable.map((a) => a.id!) },
+            },
+            data: {
+              status: 'in_review',
+              submittedAt: now,
+            },
+          });
+          await tx.taskStatusEvent.createMany({
+            data: submittable.map((a) => ({
+              organizationId: orgId,
+              assignmentId: a.id!,
+              fromStatus: a.status!,
+              toStatus: 'in_review',
+              actorUserId: caller.userId,
+            })),
+          });
+          transitionedStatus = 'in_review';
         }
       }
 
@@ -918,6 +1061,7 @@ export class TasksWorkflowService {
           metadata: {
             targetRole: dto.targetRole,
             notifiedCount: recipientUserIds.size,
+            transitionedStatus: transitionedStatus ?? null,
           },
         },
       });
@@ -926,6 +1070,7 @@ export class TasksWorkflowService {
         taskId: task.id,
         targetRole: dto.targetRole,
         notifiedCount: recipientUserIds.size,
+        ...(transitionedStatus ? { assignmentStatus: transitionedStatus } : {}),
       };
     });
   }

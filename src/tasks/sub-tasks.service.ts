@@ -4,6 +4,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
+import { hasPermission } from '../auth/permission.utils.js';
+import { isDepartmentHeadRole } from '../auth/role.utils.js';
 import { PrismaService } from '../database/prisma.service.js';
 import type {
   CreateSubTaskDto,
@@ -74,8 +76,14 @@ export class SubTasksService {
     caller: AuthenticatedUser,
   ) {
     const orgId = caller.organizationId;
-    const isSuperAdmin = caller.roles.includes('super_admin');
-    const isDeptHead = caller.roles.includes('department_head');
+    const isSuperAdmin =
+      hasPermission(caller, 'task.manage', 'org') ||
+      hasPermission(caller, 'task.read', 'org');
+    const isDeptHead =
+      isDepartmentHeadRole(caller.roles) ||
+      (!isSuperAdmin &&
+        (hasPermission(caller, 'task.manage', 'department') ||
+          hasPermission(caller, 'task.read', 'department')));
     const callerCtx = await this.tasksRepo.findCallerEmployeeContext(
       orgId,
       caller.userId,

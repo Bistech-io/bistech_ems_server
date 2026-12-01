@@ -307,4 +307,195 @@ describe('TasksWorkflowService', () => {
     expect(createMany).toHaveBeenCalled();
     expect(auditCreate).toHaveBeenCalled();
   });
+
+  it('allows dept_head to update department task assignment status to done', async () => {
+    const now = new Date();
+    const assignmentUpdate = vi.fn().mockResolvedValue({
+      id: ASG_ID,
+      status: 'done',
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    });
+    const eventCreate = vi.fn().mockResolvedValue({});
+    const subUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+
+    const prisma = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          taskAssignment: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: ASG_ID,
+              employeeId: EMP_ID,
+              status: 'in_review',
+              startedAt: now,
+              submittedAt: now,
+              completedAt: null,
+              task: { id: TASK_ID, status: 'active', departmentId: DEPT_ID, requiresReview: true },
+            }),
+            update: assignmentUpdate,
+          },
+          taskSubmission: { updateMany: subUpdateMany },
+          taskStatusEvent: { create: eventCreate },
+        }),
+      ),
+    } as unknown as PrismaService;
+    const repo = {
+      findCallerEmployeeContext: vi.fn().mockResolvedValue({
+        employeeId: 'head-emp-id',
+        departmentId: DEPT_ID,
+        isActive: true,
+        headedDepartmentIds: [DEPT_ID],
+      }),
+    } as unknown as TasksRepository;
+
+    const service = new TasksWorkflowService(prisma, repo);
+    const res = await service.updateAssignmentStatus(
+      ASG_ID,
+      { status: 'done', note: 'Approved' },
+      {
+        userId: 'head-user-1',
+        organizationId: ORG_ID,
+        sessionId: 'sess-head',
+        roles: ['dept_head'],
+      },
+      TASK_ID,
+    );
+
+    expect(res.status).toBe('done');
+    expect(assignmentUpdate).toHaveBeenCalled();
+    expect(subUpdateMany).toHaveBeenCalled();
+    expect(eventCreate).toHaveBeenCalled();
+  });
+
+  it('allows assignee to mark non-review task done and submit review task to in_review', async () => {
+    const now = new Date();
+    const assignmentUpdate = vi.fn().mockResolvedValue({
+      id: ASG_ID,
+      status: 'done',
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    });
+    const eventCreate = vi.fn().mockResolvedValue({});
+
+    const prisma = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          taskAssignment: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: ASG_ID,
+              employeeId: EMP_ID,
+              status: 'in_progress',
+              startedAt: now,
+              submittedAt: null,
+              completedAt: null,
+              task: { id: TASK_ID, status: 'active', departmentId: DEPT_ID, requiresReview: false },
+            }),
+            update: assignmentUpdate,
+          },
+          taskStatusEvent: { create: eventCreate },
+        }),
+      ),
+    } as unknown as PrismaService;
+    const repo = {
+      findCallerEmployeeContext: vi.fn().mockResolvedValue({
+        employeeId: EMP_ID,
+        departmentId: DEPT_ID,
+        isActive: true,
+        headedDepartmentIds: [],
+      }),
+    } as unknown as TasksRepository;
+
+    const service = new TasksWorkflowService(prisma, repo);
+    const res = await service.updateAssignmentStatus(
+      ASG_ID,
+      { status: 'done' },
+      EMPLOYEE_CALLER,
+      TASK_ID,
+    );
+    expect(res.status).toBe('done');
+
+    const reviewRequiredPrisma = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          taskAssignment: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: ASG_ID,
+              employeeId: EMP_ID,
+              status: 'in_progress',
+              startedAt: now,
+              submittedAt: null,
+              completedAt: null,
+              task: { id: TASK_ID, status: 'active', departmentId: DEPT_ID, requiresReview: true },
+            }),
+          },
+        }),
+      ),
+    } as unknown as PrismaService;
+    const reviewService = new TasksWorkflowService(reviewRequiredPrisma, repo);
+    await expect(
+      reviewService.updateAssignmentStatus(ASG_ID, { status: 'done' }, EMPLOYEE_CALLER, TASK_ID),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('transitions open assignments to in_review when requestTaskReview targets dept_head', async () => {
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const createManyEvents = vi.fn().mockResolvedValue({ count: 1 });
+    const createManyNotifs = vi.fn().mockResolvedValue({ count: 1 });
+
+    const prisma = {
+      task: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: TASK_ID,
+          title: 'Task Review Persistence',
+          departmentId: DEPT_ID,
+          createdBy: ADMIN_USER_ID,
+          assignments: [
+            {
+              id: ASG_ID,
+              status: 'in_progress',
+              employeeId: EMP_ID,
+              employee: { userId: EMP_USER_ID },
+            },
+          ],
+        }),
+      },
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          department: {
+            findFirst: vi.fn().mockResolvedValue({
+              headEmployee: { userId: 'head-user-1' },
+            }),
+          },
+          taskAssignment: { updateMany },
+          taskStatusEvent: { createMany: createManyEvents },
+          notification: { createMany: createManyNotifs },
+          auditLog: { create: vi.fn().mockResolvedValue({}) },
+        }),
+      ),
+    } as unknown as PrismaService;
+    const repo = {
+      findCallerEmployeeContext: vi.fn().mockResolvedValue({
+        employeeId: EMP_ID,
+        departmentId: DEPT_ID,
+        isActive: true,
+        headedDepartmentIds: [],
+      }),
+    } as unknown as TasksRepository;
+
+    const service = new TasksWorkflowService(prisma, repo);
+    const res = await service.requestTaskReview(
+      TASK_ID,
+      { targetRole: 'dept_head', note: 'Ready for approval' },
+      EMPLOYEE_CALLER,
+    );
+
+    expect(res).toMatchObject({
+      taskId: TASK_ID,
+      assignmentStatus: 'in_review',
+    });
+    expect(updateMany).toHaveBeenCalled();
+    expect(createManyEvents).toHaveBeenCalled();
+  });
 });

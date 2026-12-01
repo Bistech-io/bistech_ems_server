@@ -17,6 +17,7 @@ import type { Request } from 'express';
 import { z } from 'zod';
 import { AuthGuard } from '../auth/auth.guard.js';
 import {
+  assignTaskSchema,
   cancelTaskSchema,
   createTaskSchema,
   listTasksQuerySchema,
@@ -300,8 +301,9 @@ export class TasksController {
     };
   }
 
-  @Patch(':taskId/assignments/:id/status')
-  async updateNestedAssignmentStatus(
+  @Post(':id/assign')
+  @HttpCode(HttpStatus.OK)
+  async assignTask(
     @Param('id') id: string,
     @Body() body: unknown,
     @Req() req: Request,
@@ -312,6 +314,56 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: [{ field: 'id', message: 'id must be a valid UUID' }],
+      });
+    }
+
+    const parseResult = assignTaskSchema.safeParse(body);
+    if (!parseResult.success) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        details: parseResult.error.issues.map((issue) => ({
+          field: issue.path.join('.'),
+          message: issue.message,
+        })),
+      });
+    }
+
+    const data = await this.tasksService.assignTask(
+      idCheck.data,
+      parseResult.data,
+      req.user!,
+    );
+
+    return {
+      success: true,
+      message: 'Task assigned successfully',
+      data,
+      meta: null,
+    };
+  }
+
+  @Patch(':taskId/assignments/:id/status')
+  async updateNestedAssignmentStatus(
+    @Param('taskId') taskId: string,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: Request,
+  ) {
+    const taskIdCheck = uuidParamSchema.safeParse(taskId);
+    const idCheck = uuidParamSchema.safeParse(id);
+    if (!taskIdCheck.success || !idCheck.success) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        details: [
+          ...(!taskIdCheck.success
+            ? [{ field: 'taskId', message: 'taskId must be a valid UUID' }]
+            : []),
+          ...(!idCheck.success
+            ? [{ field: 'id', message: 'id must be a valid UUID' }]
+            : []),
+        ],
       });
     }
 
@@ -331,6 +383,7 @@ export class TasksController {
       idCheck.data,
       parseResult.data,
       req.user!,
+      taskIdCheck.data,
     );
 
     return {

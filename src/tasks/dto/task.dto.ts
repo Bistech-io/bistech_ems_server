@@ -135,3 +135,11 @@ export const cancelTaskSchema = z
   .strict();
 
 export type CancelTaskDto = z.infer<typeof cancelTaskSchema>;
+
+export const assignTaskSchema = z
+  .object({
+    assigneeId: z.string().uuid('assigneeId must be a valid UUID'),
+  })
+  .strict();
+
+export type AssignTaskDto = z.infer<typeof assignTaskSchema>;
