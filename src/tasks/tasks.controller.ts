@@ -197,6 +197,18 @@ export class TasksController {
     };
   }
 
+  @Get('assignees')
+  async listAssignees(@Req() req: Request) {
+    const data = await this.tasksService.listAssigneeOptions(req.user!);
+
+    return {
+      success: true,
+      message: 'Task assignees retrieved',
+      data,
+      meta: null,
+    };
+  }
+
   @Get(':id')
   async getTaskById(@Param('id') id: string, @Req() req: Request) {
     const idCheck = uuidParamSchema.safeParse(id);

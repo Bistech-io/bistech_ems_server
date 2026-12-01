@@ -1,6 +1,5 @@
 import {
   ConflictException,
-  ForbiddenException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { vi } from 'vitest';
@@ -33,8 +32,46 @@ const EMPLOYEE_CALLER: AuthenticatedUser = {
 };
 
 describe('TasksService', () => {
-  it('forbids regular employee from creating an individual task for someone else', async () => {
-    const prisma = {} as unknown as PrismaService;
+  it('allows regular employee and custom roles to create individual multi-assignee tasks across departments', async () => {
+    const emp2Id = '99999999-9999-4999-8999-999999999991';
+    const emp2UserId = '88888888-8888-4888-8888-888888888881';
+    const otherDeptId = '77777777-7777-4777-8777-777777777771';
+    const assignmentCreate = vi
+      .fn()
+      .mockResolvedValueOnce({ id: 'asg-emp-1' })
+      .mockResolvedValueOnce({ id: 'asg-emp-2' });
+
+    const prisma = {
+      employee: {
+        findMany: vi.fn().mockResolvedValue([
+          { id: EMP_ID, userId: EMP_USER_ID, departmentId: DEPT_ID, employmentStatus: 'active' },
+          { id: emp2Id, userId: emp2UserId, departmentId: otherDeptId, employmentStatus: 'active' },
+        ]),
+      },
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          task: {
+            create: vi.fn().mockResolvedValue({
+              id: TASK_ID,
+              title: 'Cross-team task',
+              description: null,
+              priority: 'medium',
+              dueDate: null,
+              assignmentType: 'individual',
+              requiresReview: true,
+              status: 'active',
+              department: { id: DEPT_ID, name: 'Engineering' },
+              team: null,
+              createdAt: new Date('2026-12-01T06:00:00Z'),
+            }),
+          },
+          taskAssignment: { create: assignmentCreate },
+          taskStatusEvent: { create: vi.fn().mockResolvedValue({}) },
+          notification: { create: vi.fn().mockResolvedValue({}) },
+          auditLog: { create: vi.fn().mockResolvedValue({}) },
+        }),
+      ),
+    } as unknown as PrismaService;
     const repo = {
       findCallerEmployeeContext: vi.fn().mockResolvedValue({
         employeeId: EMP_ID,
@@ -45,18 +82,133 @@ describe('TasksService', () => {
     } as unknown as TasksRepository;
 
     const service = new TasksService(prisma, repo);
+    const created = await service.createTask(
+      {
+        title: 'Cross-team task',
+        priority: 'medium',
+        assignmentType: 'individual',
+        assigneeIds: [EMP_ID, emp2Id],
+      },
+      EMPLOYEE_CALLER,
+    );
 
-    await expect(
-      service.createTask(
-        {
-          title: 'Unauthorized task',
+    expect(created).toMatchObject({
+      assignmentType: 'individual',
+      progress: { done: 0, total: 2 },
+    });
+    expect(assignmentCreate).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows custom role or employee creator to assign active org employee via assignTask and list assignee options', async () => {
+    const customRoleCaller: AuthenticatedUser = {
+      userId: EMP_USER_ID,
+      organizationId: ORG_ID,
+      sessionId: 'sess-custom',
+      roles: ['qa_lead'],
+      permissions: { 'task.read': 'own' },
+    };
+    const otherDeptId = '77777777-7777-4777-8777-777777777772';
+    const targetEmpId = '99999999-9999-4999-8999-999999999992';
+
+    const prisma = {
+      employee: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: targetEmpId,
+            employeeCode: 'BST-10020',
+            firstName: 'Tariq',
+            lastName: 'Hasan',
+            employmentStatus: 'active',
+            department: { id: otherDeptId, name: 'Operations' },
+            designation: { id: 'des-1', title: 'Coordinator' },
+          },
+        ]),
+      },
+      task: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: TASK_ID,
+          title: 'Deploy checklist',
+          description: null,
           priority: 'medium',
+          dueDate: null,
           assignmentType: 'individual',
-          assigneeId: EMP_ID,
-        },
-        EMPLOYEE_CALLER,
+          requiresReview: true,
+          status: 'active',
+          cancelledAt: null,
+          cancelReason: null,
+          createdBy: EMP_USER_ID,
+          departmentId: otherDeptId,
+          department: { id: otherDeptId, name: 'Operations' },
+          team: null,
+          creator: { id: EMP_USER_ID, displayName: 'QA Lead', email: 'qa@bistech.io' },
+          assignments: [
+            {
+              id: 'asg-1',
+              status: 'todo',
+              employee: {
+                id: targetEmpId,
+                employeeCode: 'BST-10020',
+                firstName: 'Tariq',
+                lastName: 'Hasan',
+              },
+            },
+          ],
+          createdAt: new Date('2026-12-01T06:00:00Z'),
+          updatedAt: new Date('2026-12-01T06:00:00Z'),
+        }),
+      },
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          task: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: TASK_ID,
+              title: 'Deploy checklist',
+              priority: 'medium',
+              assignmentType: 'self',
+              status: 'active',
+              createdBy: EMP_USER_ID,
+              departmentId: otherDeptId,
+              assignments: [],
+            }),
+            update: vi.fn().mockResolvedValue({}),
+          },
+          employee: {
+            findFirst: vi.fn().mockResolvedValue({
+              id: targetEmpId,
+              userId: 'other-user-id',
+              departmentId: otherDeptId,
+              employmentStatus: 'active',
+            }),
+          },
+          taskAssignment: {
+            create: vi.fn().mockResolvedValue({ id: 'asg-1' }),
+          },
+          taskStatusEvent: { create: vi.fn().mockResolvedValue({}) },
+          notification: { upsert: vi.fn().mockResolvedValue({}) },
+          auditLog: { create: vi.fn().mockResolvedValue({}) },
+        }),
       ),
-    ).rejects.toThrow(ForbiddenException);
+    } as unknown as PrismaService;
+    const repo = {
+      findCallerEmployeeContext: vi.fn().mockResolvedValue({
+        employeeId: EMP_ID,
+        departmentId: DEPT_ID,
+        isActive: true,
+        headedDepartmentIds: [],
+      }),
+    } as unknown as TasksRepository;
+
+    const service = new TasksService(prisma, repo);
+    const options = await service.listAssigneeOptions(customRoleCaller);
+    expect(options).toHaveLength(1);
+    expect(options[0].fullName).toBe('Tariq Hasan');
+
+    const assigned = await service.assignTask(
+      TASK_ID,
+      { assigneeId: targetEmpId },
+      customRoleCaller,
+    );
+    expect(assigned.assignments).toHaveLength(1);
   });
 
   it('rejects team task creation when team has no active members (TEAM_EMPTY 422)', async () => {

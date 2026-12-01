@@ -47,10 +47,13 @@ export class TasksService {
     idempotencyKey?: string,
   ) {
     const orgId = caller.organizationId;
-    const isSuperAdmin = hasPermission(caller, 'task.assign', 'org');
+    const isSuperAdmin =
+      caller.roles.includes('super_admin') || hasPermission(caller, 'task.manage', 'org');
     const isDeptHead =
       isDepartmentHeadRole(caller.roles) ||
-      (!isSuperAdmin && hasPermission(caller, 'task.assign', 'department'));
+      (!isSuperAdmin &&
+        (hasPermission(caller, 'task.manage', 'department') ||
+          hasPermission(caller, 'task.assign', 'department')));
     const requestHash = this.hashPayload(dto);
 
     if (idempotencyKey) {
@@ -95,13 +98,6 @@ export class TasksService {
       requiresReview = dto.requiresReview ?? false;
       assignees = [{ employeeId: callerCtx.employeeId, userId: caller.userId }];
     } else if (dto.assignmentType === 'individual') {
-      if (!isSuperAdmin && !isDeptHead) {
-        throw new ForbiddenException({
-          code: 'FORBIDDEN',
-          message: 'Only Super Admins or Department Heads can assign tasks to individuals',
-        });
-      }
-
       const requestedIds = Array.from(
         new Set([
           ...(dto.assigneeId ? [dto.assigneeId] : []),
@@ -138,10 +134,7 @@ export class TasksService {
 
       for (const id of requestedIds) {
         const targetEmp = empById.get(id);
-        if (
-          !targetEmp ||
-          (!isSuperAdmin && !callerCtx.headedDepartmentIds.includes(targetEmp.departmentId))
-        ) {
+        if (!targetEmp) {
           throw new NotFoundException({
             code: 'NOT_FOUND',
             message: 'Assignee employee not found',
@@ -782,20 +775,50 @@ export class TasksService {
     });
   }
 
+  /** Returns lightweight active employee options across the organization for task assignment. */
+  async listAssigneeOptions(caller: AuthenticatedUser) {
+    const employees = await this.prisma.employee.findMany({
+      where: {
+        organizationId: caller.organizationId,
+        employmentStatus: 'active',
+      },
+      orderBy: [{ employeeCode: 'asc' }],
+      select: {
+        id: true,
+        employeeCode: true,
+        firstName: true,
+        lastName: true,
+        employmentStatus: true,
+        department: { select: { id: true, name: true } },
+        designation: { select: { id: true, title: true } },
+      },
+    });
+
+    return employees.map((e) => ({
+      id: e.id,
+      employeeCode: e.employeeCode,
+      firstName: e.firstName,
+      lastName: e.lastName,
+      fullName: `${e.firstName} ${e.lastName}`.trim(),
+      employmentStatus: e.employmentStatus,
+      department: e.department,
+      designation: e.designation,
+    }));
+  }
+
   /** Assigns an existing active task to an active employee and returns updated task details. */
   async assignTask(taskId: string, dto: AssignTaskDto, caller: AuthenticatedUser) {
     const orgId = caller.organizationId;
-    const isSuperAdmin = hasPermission(caller, 'task.assign', 'org');
+    const hasOrgAccess =
+      hasPermission(caller, 'task.assign', 'org') ||
+      hasPermission(caller, 'task.manage', 'org') ||
+      hasPermission(caller, 'task.read', 'org');
     const isDeptHead =
       isDepartmentHeadRole(caller.roles) ||
-      (!isSuperAdmin && hasPermission(caller, 'task.assign', 'department'));
-
-    if (!isSuperAdmin && !isDeptHead) {
-      throw new ForbiddenException({
-        code: 'FORBIDDEN',
-        message: 'Only authorized leaders can assign tasks to employees',
-      });
-    }
+      (!hasOrgAccess &&
+        (hasPermission(caller, 'task.assign', 'department') ||
+          hasPermission(caller, 'task.manage', 'department') ||
+          hasPermission(caller, 'task.read', 'department')));
 
     const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
 
@@ -809,10 +832,16 @@ export class TasksService {
         },
       });
 
-      if (
-        !task ||
-        (!isSuperAdmin && !callerCtx.headedDepartmentIds.includes(task.departmentId))
-      ) {
+      const isCreator = task?.createdBy === caller.userId;
+      const isAssignee =
+        callerCtx.employeeId !== null &&
+        Boolean(task?.assignments.some((a) => a.employeeId === callerCtx.employeeId));
+      const isManagedHead =
+        Boolean(task) &&
+        isDeptHead &&
+        callerCtx.headedDepartmentIds.includes(task!.departmentId);
+
+      if (!task || (!hasOrgAccess && !isManagedHead && !isCreator && !isAssignee)) {
         throw new NotFoundException({
           code: 'NOT_FOUND',
           message: 'Task not found',
@@ -836,10 +865,7 @@ export class TasksService {
         },
       });
 
-      if (
-        !targetEmp ||
-        (!isSuperAdmin && !callerCtx.headedDepartmentIds.includes(targetEmp.departmentId))
-      ) {
+      if (!targetEmp) {
         throw new NotFoundException({
           code: 'NOT_FOUND',
           message: 'Assignee employee not found',
