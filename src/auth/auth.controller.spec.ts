@@ -68,14 +68,38 @@ describe('AuthController Forgot & Reset Password HTTP routes', () => {
           }
           return null;
         }),
-        findUnique: vi.fn().mockResolvedValue(null),
+        findUnique: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+          const orgUsername = where.organizationId_username as
+            | { organizationId: string; username: string }
+            | undefined;
+          if (
+            orgUsername &&
+            orgUsername.organizationId === storedUser.organizationId &&
+            orgUsername.username === storedUser.username
+          ) {
+            return storedUser;
+          }
+          return null;
+        }),
         update: vi.fn(async ({ data }: { data: Partial<typeof storedUser> }) => {
           Object.assign(storedUser, data);
           return storedUser;
         }),
       },
       authToken: {
-        findUnique: vi.fn().mockResolvedValue(null),
+        findUnique: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+          const orgUsername = where.organizationId_username as
+            | { organizationId: string; username: string }
+            | undefined;
+          if (
+            orgUsername &&
+            orgUsername.organizationId === storedUser.organizationId &&
+            orgUsername.username === storedUser.username
+          ) {
+            return storedUser;
+          }
+          return null;
+        }),
       },
       userSession: {
         updateMany: vi.fn(async () => {
@@ -114,24 +138,33 @@ describe('AuthController Forgot & Reset Password HTTP routes', () => {
     await app.close();
   });
 
-  it('completes forgot-password -> reset-password lifecycle with 200 OK, clears token, revokes sessions, and rate-limits abuse', async () => {
-    // 1. Unknown email still returns 200 OK generic message
+  it('completes forgot-password -> reset-password lifecycle with 200 OK, validates username/email match, clears token, revokes sessions, and rate-limits abuse', async () => {
+    // 1. Unknown username returns 400 VALIDATION_ERROR
     const unknownRes = await request(app.getHttpServer())
       .post('/api/v1/auth/forgot-password')
       .set('x-forwarded-for', '198.51.100.10')
-      .send({ email: 'nobody@bistech.io' })
-      .expect(200);
-    expect(unknownRes.body.success).toBe(true);
-    expect(unknownRes.body.message).toContain('If an account with that email exists');
+      .send({ username: 'nobody', email: 'nobody@bistech.io' })
+      .expect(400);
+    expect(unknownRes.body.error.code).toBe('VALIDATION_ERROR');
     expect(sendMailSpy).not.toHaveBeenCalled();
 
-    // 2. Existing user triggers reset link email and stores hashed token
+    // 2. Wrong email for existing username returns 400 VALIDATION_ERROR on email field
+    const wrongEmailRes = await request(app.getHttpServer())
+      .post('/api/v1/auth/forgot-password')
+      .set('x-forwarded-for', '198.51.100.10')
+      .send({ username: 'siam', email: 'wrong@bistech.io' })
+      .expect(400);
+    expect(wrongEmailRes.body.error.code).toBe('VALIDATION_ERROR');
+    expect(wrongEmailRes.body.error.details[0].field).toBe('email');
+    expect(sendMailSpy).not.toHaveBeenCalled();
+
+    // 3. Matching username & email triggers reset link email and stores hashed token
     const knownRes = await request(app.getHttpServer())
       .post('/api/v1/auth/forgot-password')
       .set('x-forwarded-for', '198.51.100.11')
-      .send({ email: 'siam@bistech.io' })
+      .send({ username: 'siam', email: 'siam@bistech.io' })
       .expect(200);
-    expect(knownRes.body.message).toBe(unknownRes.body.message);
+    expect(knownRes.body.success).toBe(true);
     expect(sendMailSpy).toHaveBeenCalledTimes(1);
 
     const resetUrl: string = sendMailSpy.mock.calls[0][0].resetUrl;
@@ -141,19 +174,19 @@ describe('AuthController Forgot & Reset Password HTTP routes', () => {
       crypto.createHash('sha256').update(rawToken).digest('hex'),
     );
 
-    // 3. Rejects weak password on reset-password with 400 VALIDATION_ERROR
+    // 4. Rejects weak password on reset-password with 400 VALIDATION_ERROR
     await request(app.getHttpServer())
       .post('/api/v1/auth/reset-password')
       .send({ token: rawToken, newPassword: 'weak' })
       .expect(400);
 
-    // 4. Rejects wrong token with 401
+    // 5. Rejects wrong token with 401
     await request(app.getHttpServer())
       .post('/api/v1/auth/reset-password')
       .send({ token: 'wrong-token', newPassword: 'StrongPassword#2026' })
       .expect(401);
 
-    // 5. Resets password cleanly, clears token, revokes sessions
+    // 6. Resets password cleanly, clears token, revokes sessions
     const resetRes = await request(app.getHttpServer())
       .post('/api/v1/auth/reset-password')
       .send({ token: rawToken, newPassword: 'StrongPassword#2026' })
@@ -164,18 +197,18 @@ describe('AuthController Forgot & Reset Password HTTP routes', () => {
     expect(await argon2.verify(storedUser.passwordHash, 'StrongPassword#2026')).toBe(true);
     expect(revokedSessionsCount).toBe(1);
 
-    // 6. Rate limits >5 forgot-password requests from same IP with 429 RATE_LIMITED
+    // 7. Rate limits >5 forgot-password requests from same IP with 429 RATE_LIMITED
     for (let i = 0; i < 5; i++) {
       await request(app.getHttpServer())
         .post('/api/v1/auth/forgot-password')
         .set('x-forwarded-for', '203.0.113.55')
-        .send({ email: 'spam@bistech.io' })
-        .expect(200);
+        .send({ username: 'nobody', email: 'spam@bistech.io' })
+        .expect(400);
     }
     const throttled = await request(app.getHttpServer())
       .post('/api/v1/auth/forgot-password')
       .set('x-forwarded-for', '203.0.113.55')
-      .send({ email: 'spam@bistech.io' })
+      .send({ username: 'nobody', email: 'spam@bistech.io' })
       .expect(429);
     expect(throttled.body.error.code).toBe('RATE_LIMITED');
   });

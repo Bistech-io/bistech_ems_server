@@ -2,6 +2,11 @@ import { z } from 'zod';
 
 export const forgotPasswordSchema = z
   .object({
+    username: z
+      .string()
+      .trim()
+      .min(1, 'Username is required')
+      .max(64, 'Username must be 64 characters or fewer'),
     email: z.string().trim().email('Valid email is required').max(254),
     organizationSlug: z.string().trim().toLowerCase().optional(),
   })

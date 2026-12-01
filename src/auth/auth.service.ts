@@ -454,10 +454,9 @@ export class AuthService {
     dto: ForgotPasswordDto,
     _ipAddress?: string,
   ): Promise<{ message: string }> {
+    const username = dto.username.trim().toLowerCase();
     const email = dto.email.trim().toLowerCase();
     const orgSlug = dto.organizationSlug?.trim().toLowerCase() || 'bistech';
-    const genericMessage =
-      'If an account with that email exists, a password reset link has been sent.';
 
     const org = await this.prisma.organization.findUnique({
       where: { slug: orgSlug },
@@ -465,22 +464,39 @@ export class AuthService {
     });
 
     if (!org) {
-      await argon2.hash('timing_equalizer_dummy', { type: argon2.argon2id });
-      return { message: genericMessage };
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'No active account found for this username',
+        details: [{ field: 'username', message: 'No active account found for this username' }],
+      });
     }
 
-    const user = await this.prisma.user.findFirst({
+    const user = await this.prisma.user.findUnique({
       where: {
-        organizationId: org.id,
-        email,
-        accountStatus: { in: ['active', 'invited'] },
+        organizationId_username: {
+          organizationId: org.id,
+          username,
+        },
       },
     });
 
-    if (!user) {
-      await argon2.hash('timing_equalizer_dummy', { type: argon2.argon2id });
-      return { message: genericMessage };
+    if (!user || (user.accountStatus !== 'active' && user.accountStatus !== 'invited')) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'No active account found for this username',
+        details: [{ field: 'username', message: 'No active account found for this username' }],
+      });
     }
+
+    if (user.email.trim().toLowerCase() !== email) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Wrong email address provided for this username',
+        details: [{ field: 'email', message: 'Wrong email address provided for this username' }],
+      });
+    }
+
+    const successMessage = 'Password reset link has been sent to your email address.';
 
     // Prevent rapid repeated emails within cooldown (60s)
     if (
@@ -488,7 +504,7 @@ export class AuthService {
       user.passwordResetExpiresAt.getTime() >
         Date.now() + AUTH_CONSTANTS.RESET_TOKEN_TTL_MS - AUTH_CONSTANTS.OTP_COOLDOWN_MS
     ) {
-      return { message: genericMessage };
+      return { message: successMessage };
     }
 
     // Generate 32-byte random reset token and store only its SHA-256 hash (15-min TTL)
@@ -515,7 +531,7 @@ export class AuthService {
       console.error('[Auth] Failed to dispatch password reset email:', err);
     }
 
-    return { message: genericMessage };
+    return { message: successMessage };
   }
 
   async verifyOtp(dto: VerifyOtpDto): Promise<{ resetToken: string }> {

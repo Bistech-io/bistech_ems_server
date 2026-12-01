@@ -243,30 +243,47 @@ describe('AuthService', () => {
   });
 
   describe('forgotPassword', () => {
-    it('returns generic message when org does not exist (anti-enumeration)', async () => {
-      mockPrisma.organization.findUnique.mockResolvedValue(null);
+    it('throws BadRequestException when org or username does not exist', async () => {
+      mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
+      mockPrisma.user.findUnique.mockResolvedValue(null);
 
-      const result = await authService.forgotPassword({ email: 'unknown@bistech.com' });
-      expect(result.message).toContain('If an account with that email exists');
+      await expect(
+        authService.forgotPassword({ username: 'unknown', email: 'unknown@bistech.com' }),
+      ).rejects.toThrow(BadRequestException);
       expect(mockPrisma.user.update).not.toHaveBeenCalled();
       expect(mockMailService.sendPasswordResetEmail).not.toHaveBeenCalled();
     });
 
-    it('returns generic message when user does not exist (anti-enumeration)', async () => {
+    it('throws BadRequestException when email does not match username', async () => {
       mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
-      mockPrisma.user.findFirst = vi.fn().mockResolvedValue(null);
-
-      const result = await authService.forgotPassword({ email: 'unknown@bistech.com' });
-      expect(result.message).toContain('If an account with that email exists');
-      expect(mockPrisma.user.update).not.toHaveBeenCalled();
-      expect(mockMailService.sendPasswordResetEmail).not.toHaveBeenCalled();
-    });
-
-    it('stores SHA-256 token hash with 15-min expiry and sends reset link email when user exists', async () => {
-      mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
-      mockPrisma.user.findFirst = vi.fn().mockResolvedValue({
+      mockPrisma.user.findUnique.mockResolvedValue({
         id: 'user-1',
         organizationId: 'org-1',
+        username: 'siam',
+        email: 'user@bistech.com',
+        accountStatus: 'active',
+      });
+
+      await expect(
+        authService.forgotPassword({ username: 'siam', email: 'wrong@bistech.com' }),
+      ).rejects.toThrowError(
+        expect.objectContaining({
+          response: expect.objectContaining({
+            code: 'VALIDATION_ERROR',
+            details: [{ field: 'email', message: 'Wrong email address provided for this username' }],
+          }),
+        }),
+      );
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+      expect(mockMailService.sendPasswordResetEmail).not.toHaveBeenCalled();
+    });
+
+    it('stores SHA-256 token hash with 15-min expiry and sends reset link email when username and email match', async () => {
+      mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        organizationId: 'org-1',
+        username: 'siam',
         email: 'user@bistech.com',
         displayName: 'Test User',
         accountStatus: 'active',
@@ -275,8 +292,11 @@ describe('AuthService', () => {
       mockPrisma.user.update.mockResolvedValue({});
 
       const beforeMs = Date.now();
-      const result = await authService.forgotPassword({ email: 'USER@bistech.com' });
-      expect(result.message).toContain('If an account with that email exists');
+      const result = await authService.forgotPassword({
+        username: 'Siam',
+        email: 'USER@bistech.com',
+      });
+      expect(result.message).toContain('Password reset link has been sent');
 
       expect(mockMailService.buildPasswordResetUrl).toHaveBeenCalledWith(expect.stringMatching(/^[a-f0-9]{64}$/));
       const rawToken = mockMailService.buildPasswordResetUrl.mock.calls[0][0] as string;
@@ -303,16 +323,20 @@ describe('AuthService', () => {
 
     it('respects 60s cooldown and does not re-issue token or email immediately', async () => {
       mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
-      mockPrisma.user.findFirst = vi.fn().mockResolvedValue({
+      mockPrisma.user.findUnique.mockResolvedValue({
         id: 'user-1',
         organizationId: 'org-1',
+        username: 'siam',
         email: 'user@bistech.com',
         accountStatus: 'active',
         passwordResetExpiresAt: new Date(Date.now() + AUTH_CONSTANTS.RESET_TOKEN_TTL_MS - 10_000),
       });
 
-      const result = await authService.forgotPassword({ email: 'user@bistech.com' });
-      expect(result.message).toContain('If an account with that email exists');
+      const result = await authService.forgotPassword({
+        username: 'siam',
+        email: 'user@bistech.com',
+      });
+      expect(result.message).toContain('Password reset link has been sent');
       expect(mockPrisma.user.update).not.toHaveBeenCalled();
       expect(mockMailService.sendPasswordResetEmail).not.toHaveBeenCalled();
     });
