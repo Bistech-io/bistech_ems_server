@@ -69,7 +69,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -97,7 +97,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -124,7 +124,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -154,7 +154,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -181,7 +181,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -239,7 +239,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -281,7 +281,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -323,7 +323,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -373,7 +373,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -427,7 +427,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -470,7 +470,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
