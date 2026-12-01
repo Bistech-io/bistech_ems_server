@@ -686,4 +686,85 @@ describe('TasksService', () => {
     });
     expect(pastCheck.success).toBe(false);
   });
+
+  it('creates individual task assigned to multiple employees via assigneeIds', async () => {
+    const emp2Id = '99999999-9999-4999-8999-999999999999';
+    const emp2UserId = '88888888-8888-4888-8888-888888888888';
+    const assignmentCreate = vi
+      .fn()
+      .mockResolvedValueOnce({ id: 'asg-1' })
+      .mockResolvedValueOnce({ id: 'asg-2' });
+    const eventCreate = vi.fn().mockResolvedValue({});
+    const notifCreate = vi.fn().mockResolvedValue({});
+
+    const prisma = {
+      employee: {
+        findMany: vi.fn().mockResolvedValue([
+          { id: EMP_ID, userId: EMP_USER_ID, departmentId: DEPT_ID, employmentStatus: 'active' },
+          { id: emp2Id, userId: emp2UserId, departmentId: DEPT_ID, employmentStatus: 'active' },
+        ]),
+      },
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          task: {
+            create: vi.fn().mockResolvedValue({
+              id: TASK_ID,
+              title: 'Joint sprint audit',
+              description: null,
+              priority: 'high',
+              dueDate: null,
+              assignmentType: 'individual',
+              requiresReview: true,
+              status: 'active',
+              department: { id: DEPT_ID, name: 'Engineering' },
+              team: null,
+              createdAt: new Date('2026-12-01T05:00:00Z'),
+            }),
+          },
+          taskAssignment: { create: assignmentCreate },
+          taskStatusEvent: { create: eventCreate },
+          notification: { create: notifCreate },
+          auditLog: { create: vi.fn().mockResolvedValue({}) },
+        }),
+      ),
+    } as unknown as PrismaService;
+    const repo = {
+      findCallerEmployeeContext: vi.fn().mockResolvedValue({
+        employeeId: null,
+        departmentId: null,
+        isActive: false,
+        headedDepartmentIds: [],
+      }),
+    } as unknown as TasksRepository;
+
+    const rfcUuid1 = '44444444-4444-4444-8444-444444444444';
+    expect(
+      createTaskSchema.safeParse({
+        title: 'Joint sprint audit',
+        priority: 'high',
+        assignmentType: 'individual',
+        assigneeIds: [rfcUuid1, emp2Id],
+      }).success,
+    ).toBe(true);
+
+    const service = new TasksService(prisma, repo);
+    const created = await service.createTask(
+      {
+        title: 'Joint sprint audit',
+        priority: 'high',
+        assignmentType: 'individual',
+        assigneeIds: [EMP_ID, emp2Id],
+      },
+      SUPER_ADMIN,
+    );
+
+    expect(created).toMatchObject({
+      assignmentType: 'individual',
+      progress: { done: 0, total: 2 },
+    });
+    expect(created.assignments).toHaveLength(2);
+    expect(assignmentCreate).toHaveBeenCalledTimes(2);
+    expect(eventCreate).toHaveBeenCalledTimes(2);
+    expect(notifCreate).toHaveBeenCalledTimes(2);
+  });
 });
