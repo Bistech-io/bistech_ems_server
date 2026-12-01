@@ -21,6 +21,7 @@ import {
   assignTaskSchema,
   cancelTaskSchema,
   createTaskSchema,
+  deleteOldTasksQuerySchema,
   listTasksQuerySchema,
   updateTaskSchema,
 } from './dto/task.dto.js';
@@ -316,8 +317,28 @@ export class TasksController {
 
   @Delete('old')
   @HttpCode(HttpStatus.OK)
-  async deleteOldTasks(@Req() req: Request) {
-    const data = await this.tasksService.deleteOldTasks(req.user!);
+  async deleteOldTasks(
+    @Req() req: Request,
+    @Query() rawQuery: Record<string, unknown>,
+    @Body() body?: Record<string, unknown>,
+  ) {
+    const rawFilter = {
+      ...(body && typeof body === 'object' ? body : {}),
+      ...rawQuery,
+    };
+    const parseResult = deleteOldTasksQuerySchema.safeParse(rawFilter);
+    if (!parseResult.success) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        details: parseResult.error.issues.map((issue) => ({
+          field: issue.path.join('.') || 'body',
+          message: issue.message,
+        })),
+      });
+    }
+
+    const data = await this.tasksService.deleteOldTasks(req.user!, parseResult.data);
 
     return {
       success: true,

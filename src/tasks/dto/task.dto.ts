@@ -105,6 +105,15 @@ export const createTaskSchema = z
 
 export type CreateTaskDto = z.infer<typeof createTaskSchema>;
 
+export const taskOlderThanRangeSchema = z.enum(['1w', '2w', '1m', '2m']);
+export type TaskOlderThanRange = z.infer<typeof taskOlderThanRangeSchema>;
+
+const createdRangeFields = {
+  olderThan: taskOlderThanRangeSchema.optional(),
+  createdFrom: z.string().regex(ISO_DATE_RE, 'createdFrom must be YYYY-MM-DD').optional(),
+  createdTo: z.string().regex(ISO_DATE_RE, 'createdTo must be YYYY-MM-DD').optional(),
+};
+
 export const listTasksQuerySchema = z
   .object({
     status: z.enum(['active', 'cancelled']).optional(),
@@ -117,6 +126,7 @@ export const listTasksQuerySchema = z
     dueTo: z.string().regex(ISO_DATE_RE, 'dueTo must be YYYY-MM-DD').optional(),
     overdue: z.enum(['true', 'false']).optional(),
     ageBucket: z.enum(['recent', 'older', 'all']).optional(),
+    ...createdRangeFields,
     sort: z.enum(['dueDate', 'priority', 'createdAt']).default('createdAt'),
     order: z.enum(['asc', 'desc']).default('desc'),
     page: z.coerce.number().int().min(1).default(1),
@@ -125,9 +135,24 @@ export const listTasksQuerySchema = z
   .refine((d) => !(d.dueFrom && d.dueTo && d.dueFrom > d.dueTo), {
     message: 'dueFrom must be on or before dueTo',
     path: ['dueFrom'],
+  })
+  .refine((d) => !(d.createdFrom && d.createdTo && d.createdFrom > d.createdTo), {
+    message: 'createdFrom must be on or before createdTo',
+    path: ['createdFrom'],
   });
 
 export type ListTasksQueryDto = z.infer<typeof listTasksQuerySchema>;
+
+export const deleteOldTasksQuerySchema = z
+  .object({
+    ...createdRangeFields,
+  })
+  .refine((d) => !(d.createdFrom && d.createdTo && d.createdFrom > d.createdTo), {
+    message: 'createdFrom must be on or before createdTo',
+    path: ['createdFrom'],
+  });
+
+export type DeleteOldTasksQueryDto = z.infer<typeof deleteOldTasksQuerySchema>;
 
 export const updateTaskSchema = z
   .object({
