@@ -13,8 +13,9 @@ import {
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service.js';
 import { AuthGuard, type AuthenticatedUser } from './auth.guard.js';
+import { AuthRateLimit, AuthRateLimitGuard } from './guards/auth-rate-limit.guard.js';
 import { AUTH_CONSTANTS } from './auth.constants.js';
-import { loginSchema, LoginDto } from './dto/login.dto.js';
+import { loginSchema } from './dto/login.dto.js';
 import {
   forgotPasswordSchema,
   verifyOtpSchema,
@@ -164,7 +165,13 @@ export class AuthController {
   }
 
   @Post('forgot-password')
-  @HttpCode(HttpStatus.ACCEPTED)
+  @UseGuards(AuthRateLimitGuard)
+  @AuthRateLimit({
+    keyPrefix: 'forgot-password',
+    maxRequests: 5,
+    windowMs: 15 * 60 * 1000,
+  })
+  @HttpCode(HttpStatus.OK)
   async forgotPassword(
     @Body() body: unknown,
     @Req() req: Request,
@@ -232,6 +239,12 @@ export class AuthController {
   }
 
   @Post('reset-password')
+  @UseGuards(AuthRateLimitGuard)
+  @AuthRateLimit({
+    keyPrefix: 'reset-password',
+    maxRequests: 10,
+    windowMs: 15 * 60 * 1000,
+  })
   @HttpCode(HttpStatus.OK)
   async resetPassword(
     @Body() body: unknown,

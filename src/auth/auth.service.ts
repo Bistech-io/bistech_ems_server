@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Optional,
   UnauthorizedException,
   ForbiddenException,
   BadRequestException,
@@ -10,6 +11,7 @@ import * as argon2 from 'argon2';
 import * as jose from 'jose';
 import { RevokedReason } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
+import { MailService } from '../common/mail/mail.service.js';
 import { AUTH_CONSTANTS } from './auth.constants.js';
 import type { AuthenticatedUser } from './auth.guard.js';
 import { mergeRolePermissionGrants } from './permission.utils.js';
@@ -40,7 +42,10 @@ export interface UserAuthMeData {
 export class AuthService {
   private readonly jwtSecretBytes = new TextEncoder().encode(AUTH_CONSTANTS.JWT_SECRET);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly mailService: MailService = new MailService(),
+  ) {}
 
   async login(
     dto: LoginDto,
@@ -449,6 +454,7 @@ export class AuthService {
     dto: ForgotPasswordDto,
     _ipAddress?: string,
   ): Promise<{ message: string }> {
+    const username = dto.username.trim().toLowerCase();
     const email = dto.email.trim().toLowerCase();
     const orgSlug = dto.organizationSlug?.trim().toLowerCase() || 'bistech';
 
@@ -458,85 +464,74 @@ export class AuthService {
     });
 
     if (!org) {
-      await argon2.hash('timing_equalizer_dummy', { type: argon2.argon2id });
-      return { message: 'If the account exists, an OTP has been sent' };
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'No active account found for this username',
+        details: [{ field: 'username', message: 'No active account found for this username' }],
+      });
     }
 
-    const user = await this.prisma.user.findFirst({
+    const user = await this.prisma.user.findUnique({
       where: {
-        organizationId: org.id,
-        email,
-        accountStatus: { in: ['active', 'invited'] },
+        organizationId_username: {
+          organizationId: org.id,
+          username,
+        },
       },
     });
 
-    if (!user) {
-      await argon2.hash('timing_equalizer_dummy', { type: argon2.argon2id });
-      return { message: 'If the account exists, an OTP has been sent' };
+    if (!user || (user.accountStatus !== 'active' && user.accountStatus !== 'invited')) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'No active account found for this username',
+        details: [{ field: 'username', message: 'No active account found for this username' }],
+      });
     }
 
-    // Check cooldown (60s)
-    const recentChallenge = await this.prisma.otpChallenge.findFirst({
-      where: {
-        organizationId: org.id,
-        userId: user.id,
-        purpose: 'password_reset',
-        consumedAt: null,
-        createdAt: { gte: new Date(Date.now() - AUTH_CONSTANTS.OTP_COOLDOWN_MS) },
-      },
-    });
-    if (recentChallenge) {
-      return { message: 'If the account exists, an OTP has been sent' };
+    if (user.email.trim().toLowerCase() !== email) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Wrong email address provided for this username',
+        details: [{ field: 'email', message: 'Wrong email address provided for this username' }],
+      });
     }
 
-    // Check hourly limit (max 3 per hour)
-    const hourlyCount = await this.prisma.otpChallenge.count({
-      where: {
-        organizationId: org.id,
-        userId: user.id,
-        purpose: 'password_reset',
-        createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
-      },
-    });
-    if (hourlyCount >= 3) {
-      return { message: 'If the account exists, an OTP has been sent' };
+    const successMessage = 'Password reset link has been sent to your email address.';
+
+    // Prevent rapid repeated emails within cooldown (60s)
+    if (
+      user.passwordResetExpiresAt &&
+      user.passwordResetExpiresAt.getTime() >
+        Date.now() + AUTH_CONSTANTS.RESET_TOKEN_TTL_MS - AUTH_CONSTANTS.OTP_COOLDOWN_MS
+    ) {
+      return { message: successMessage };
     }
 
-    // Invalidate prior unconsumed OTPs for this user
-    await this.prisma.otpChallenge.updateMany({
-      where: {
-        organizationId: org.id,
-        userId: user.id,
-        purpose: 'password_reset',
-        consumedAt: null,
-      },
-      data: { consumedAt: new Date() },
-    });
+    // Generate 32-byte random reset token and store only its SHA-256 hash (15-min TTL)
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const expiresAt = new Date(Date.now() + AUTH_CONSTANTS.RESET_TOKEN_TTL_MS);
 
-    // Generate secure 6-digit OTP
-    const code = crypto.randomInt(100000, 1000000).toString();
-    const codeHash = crypto
-      .createHmac('sha256', AUTH_CONSTANTS.JWT_SECRET)
-      .update(code)
-      .digest('hex');
-
-    await this.prisma.otpChallenge.create({
+    await this.prisma.user.update({
+      where: { id: user.id },
       data: {
-        organizationId: org.id,
-        userId: user.id,
-        purpose: 'password_reset',
-        codeHash,
-        hmacKeyId: 'default',
-        expiresAt: new Date(Date.now() + AUTH_CONSTANTS.OTP_TTL_MS),
+        passwordResetTokenHash: tokenHash,
+        passwordResetExpiresAt: expiresAt,
       },
     });
 
-    // In non-production, log code for verification and test convenience
-    if (process.env.NODE_ENV !== 'production') {
-      console.log(`[Dev] Password reset OTP for ${user.email}: ${code}`);
+    const resetUrl = this.mailService.buildPasswordResetUrl(rawToken);
+    try {
+      await this.mailService.sendPasswordResetEmail({
+        to: user.email,
+        recipientName: user.displayName,
+        resetUrl,
+      });
+    } catch (err) {
+      console.error('[Auth] Failed to dispatch password reset email:', err);
     }
 
-    return { message: 'If the account exists, an OTP has been sent' };
+    return { message: successMessage };
   }
 
   async verifyOtp(dto: VerifyOtpDto): Promise<{ resetToken: string }> {
@@ -648,11 +643,80 @@ export class AuthService {
     tokenFromCookie?: string,
     callerUser?: AuthenticatedUser,
   ): Promise<{ message: string }> {
-    const rawToken = dto.resetToken || tokenFromCookie;
+    const rawToken = dto.token || dto.resetToken || tokenFromCookie;
 
-    // Flow 1: Reset via OTP token (forgot-password)
+    // Flow 1: Reset via password-reset link token (User.passwordResetTokenHash) or OTP token (AuthToken)
     if (rawToken) {
+      this.validatePasswordStrength(dto.newPassword);
+
       const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+      const userByResetToken = await this.prisma.user.findFirst({
+        where: { passwordResetTokenHash: tokenHash },
+      });
+
+      if (userByResetToken) {
+        if (
+          !userByResetToken.passwordResetExpiresAt ||
+          userByResetToken.passwordResetExpiresAt < new Date()
+        ) {
+          throw new UnauthorizedException({
+            code: 'INVALID_TOKEN',
+            message: 'Password reset link is invalid or has expired',
+          });
+        }
+
+        if (
+          userByResetToken.accountStatus !== 'active' &&
+          userByResetToken.accountStatus !== 'invited'
+        ) {
+          throw new UnauthorizedException({
+            code: 'INVALID_TOKEN',
+            message: 'Password reset link is invalid or has expired',
+          });
+        }
+
+        this.validatePasswordIdentityRules(dto.newPassword, {
+          username: userByResetToken.username,
+          name: userByResetToken.displayName,
+          email: userByResetToken.email,
+        });
+
+        const passwordHash = await argon2.hash(dto.newPassword, {
+          type: argon2.argon2id,
+        });
+
+        await this.prisma.$transaction(async (tx) => {
+          // 1. Update password, clear lockout & reset token fields
+          await tx.user.update({
+            where: { id: userByResetToken.id },
+            data: {
+              passwordHash,
+              passwordChangedAt: new Date(),
+              passwordResetTokenHash: null,
+              passwordResetExpiresAt: null,
+              failedLoginCount: 0,
+              lockedUntil: null,
+              accountStatus: 'active',
+            },
+          });
+
+          // 2. Invalidate all existing sessions / refresh tokens
+          await tx.userSession.updateMany({
+            where: {
+              organizationId: userByResetToken.organizationId,
+              userId: userByResetToken.id,
+              revokedAt: null,
+            },
+            data: {
+              revokedAt: new Date(),
+              revokedReason: 'password_reset',
+            },
+          });
+        });
+
+        return { message: 'Password reset successfully' };
+      }
+
       const authToken = await this.prisma.authToken.findUnique({
         where: { tokenHash },
       });
@@ -674,7 +738,11 @@ export class AuthService {
       });
 
       if (user) {
-        this.validatePasswordIdentityRules(dto.newPassword, user);
+        this.validatePasswordIdentityRules(dto.newPassword, {
+          username: user.username,
+          name: user.displayName,
+          email: user.email,
+        });
       }
 
       const passwordHash = await argon2.hash(dto.newPassword, {
@@ -693,6 +761,9 @@ export class AuthService {
           where: { id: authToken.userId },
           data: {
             passwordHash,
+            passwordChangedAt: new Date(),
+            passwordResetTokenHash: null,
+            passwordResetExpiresAt: null,
             failedLoginCount: 0,
             lockedUntil: null,
             accountStatus: 'active',
@@ -718,6 +789,8 @@ export class AuthService {
 
     // Flow 2: Authenticated user (first-login setup or logged-in password update)
     if (callerUser) {
+      this.validatePasswordStrength(dto.newPassword);
+
       const user = await this.prisma.user.findFirst({
         where: {
           id: callerUser.userId,
@@ -757,7 +830,11 @@ export class AuthService {
         }
       }
 
-      this.validatePasswordIdentityRules(dto.newPassword, user);
+      this.validatePasswordIdentityRules(dto.newPassword, {
+        username: user.username,
+        name: user.displayName,
+        email: user.email,
+      });
 
       const passwordHash = await argon2.hash(dto.newPassword, {
         type: argon2.argon2id,
@@ -769,6 +846,9 @@ export class AuthService {
           where: { id: user.id },
           data: {
             passwordHash,
+            passwordChangedAt: new Date(),
+            passwordResetTokenHash: null,
+            passwordResetExpiresAt: null,
             failedLoginCount: 0,
             lockedUntil: null,
             accountStatus: 'active',
@@ -884,6 +964,23 @@ export class AuthService {
     });
 
     return { message: 'Password changed successfully' };
+  }
+
+  private validatePasswordStrength(password: string) {
+    if (
+      password.length < 8 ||
+      password.length > 128 ||
+      !/[a-z]/.test(password) ||
+      !/[A-Z]/.test(password) ||
+      !/[0-9]/.test(password) ||
+      !/[^A-Za-z0-9]/.test(password)
+    ) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message:
+          'Password must be 8–128 characters and include uppercase, lowercase, a number, and a special character',
+      });
+    }
   }
 
   private validatePasswordIdentityRules(
