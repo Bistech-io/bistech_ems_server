@@ -583,6 +583,11 @@ export class EmployeesService {
           joiningDate: true,
           departmentId: true,
           designationId: true,
+          user: {
+            select: {
+              email: true,
+            },
+          },
         },
       });
 
@@ -645,7 +650,9 @@ export class EmployeesService {
 
       const nextFirstName = dto.firstName ?? existing.firstName;
       const nextLastName = dto.lastName ?? existing.lastName;
-      const nextWorkEmail = dto.workEmail ?? existing.workEmail;
+      const nextWorkEmail = dto.workEmail
+        ? dto.workEmail.trim().toLowerCase()
+        : existing.workEmail;
       const nextPhone = dto.phone !== undefined ? dto.phone : existing.phone;
       const nextEmploymentType =
         (dto.employmentType as EmploymentType | undefined) ?? existing.employmentType;
@@ -655,11 +662,25 @@ export class EmployeesService {
         ? new Date(`${dto.joiningDate}T00:00:00Z`)
         : existing.joiningDate;
 
-      if (dto.workEmail && dto.workEmail !== existing.workEmail) {
+      const existingWorkEmailLower = existing.workEmail?.trim().toLowerCase() ?? '';
+      const existingUserEmailLower =
+        (existing as { user?: { email?: string | null } }).user?.email
+          ?.trim()
+          .toLowerCase() ?? undefined;
+      const normalizedNextWorkEmail = nextWorkEmail?.trim().toLowerCase() ?? '';
+      const workEmailChanged =
+        dto.workEmail !== undefined && normalizedNextWorkEmail !== existingWorkEmailLower;
+      const shouldSyncUserEmail =
+        Boolean(normalizedNextWorkEmail) &&
+        (existingUserEmailLower !== undefined
+          ? normalizedNextWorkEmail !== existingUserEmailLower
+          : workEmailChanged);
+
+      if (workEmailChanged || shouldSyncUserEmail) {
         const duplicateEmail = await tx.employee.findFirst({
           where: {
             organizationId: orgId,
-            workEmail: { equals: dto.workEmail, mode: 'insensitive' },
+            workEmail: { equals: normalizedNextWorkEmail, mode: 'insensitive' },
             id: { not: id },
           },
           select: { id: true },
@@ -669,6 +690,23 @@ export class EmployeesService {
             code: 'CONFLICT',
             message: 'Another employee already uses this work email',
           });
+        }
+
+        if (tx.user?.findFirst) {
+          const duplicateUserEmail = await tx.user.findFirst({
+            where: {
+              organizationId: orgId,
+              email: { equals: normalizedNextWorkEmail, mode: 'insensitive' },
+              id: { not: existing.userId },
+            },
+            select: { id: true },
+          });
+          if (duplicateUserEmail) {
+            throw new ConflictException({
+              code: 'CONFLICT',
+              message: 'Another user account already uses this email address',
+            });
+          }
         }
       }
 
@@ -687,14 +725,16 @@ export class EmployeesService {
         },
       });
 
-      if (
-        nextFirstName !== existing.firstName ||
-        nextLastName !== existing.lastName
-      ) {
+      const nameChanged =
+        nextFirstName !== existing.firstName || nextLastName !== existing.lastName;
+      if ((nameChanged || shouldSyncUserEmail) && tx.user?.update) {
         await tx.user.update({
           where: { id: existing.userId },
           data: {
-            displayName: `${nextFirstName} ${nextLastName}`.trim(),
+            ...(nameChanged
+              ? { displayName: `${nextFirstName} ${nextLastName}`.trim() }
+              : {}),
+            ...(shouldSyncUserEmail ? { email: normalizedNextWorkEmail } : {}),
           },
         });
       }
@@ -740,6 +780,7 @@ export class EmployeesService {
           metadata: {
             departmentChanged: nextDepartmentId !== existing.departmentId,
             designationChanged: nextDesignationId !== existing.designationId,
+            workEmailChanged,
           },
         },
       });
