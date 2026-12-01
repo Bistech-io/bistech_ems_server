@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createSubTaskSchema } from './sub-task.dto.js';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -20,6 +21,10 @@ export const createTaskSchema = z
       .optional(),
     teamId: z.string().uuid('teamId must be a valid UUID').optional(),
     requiresReview: z.boolean().optional(),
+    subTasks: z
+      .array(createSubTaskSchema)
+      .max(50, 'At most 50 sub-tasks are allowed')
+      .optional(),
   })
   .strict()
   .superRefine((data, ctx) => {

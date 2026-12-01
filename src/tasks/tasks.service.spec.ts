@@ -919,4 +919,168 @@ describe('TasksService', () => {
     expect(eventCreate).toHaveBeenCalledTimes(2);
     expect(notifCreate).toHaveBeenCalledTimes(2);
   });
+
+  it('creates a task with initial subTasks and returns subTaskProgress in createTask and listTasks', async () => {
+    const subTaskCreate = vi
+      .fn()
+      .mockResolvedValueOnce({
+        id: 'sub-1',
+        taskId: TASK_ID,
+        title: 'Prepare checklist',
+        description: null,
+        status: 'COMPLETED',
+        completedAt: new Date('2026-12-01T06:00:00Z'),
+        createdAt: new Date('2026-12-01T06:00:00Z'),
+        updatedAt: new Date('2026-12-01T06:00:00Z'),
+      })
+      .mockResolvedValueOnce({
+        id: 'sub-2',
+        taskId: TASK_ID,
+        title: 'Notify stakeholders',
+        description: null,
+        status: 'PENDING',
+        completedAt: null,
+        createdAt: new Date('2026-12-01T06:01:00Z'),
+        updatedAt: new Date('2026-12-01T06:01:00Z'),
+      });
+
+    const prisma = {
+      employee: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: EMP_ID,
+          userId: EMP_USER_ID,
+          departmentId: DEPT_ID,
+          employmentStatus: 'active',
+        }),
+      },
+      task: {
+        count: vi.fn().mockResolvedValue(1),
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: TASK_ID,
+            title: 'Rollout plan',
+            description: null,
+            priority: 'medium',
+            dueDate: null,
+            assignmentType: 'individual',
+            requiresReview: true,
+            status: 'active',
+            department: { id: DEPT_ID, name: 'Engineering' },
+            team: null,
+            creator: { id: ADMIN_USER_ID, displayName: 'Admin' },
+            assignments: [
+              {
+                id: 'asg-1',
+                status: 'todo',
+                employee: {
+                  id: EMP_ID,
+                  employeeCode: 'BST-10003',
+                  firstName: 'Mehedi',
+                  lastName: 'Alam',
+                },
+              },
+            ],
+            subTasks: [{ status: 'COMPLETED' }, { status: 'PENDING' }],
+            createdAt: new Date('2026-12-01T06:00:00Z'),
+          },
+        ]),
+      },
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          task: {
+            create: vi.fn().mockResolvedValue({
+              id: TASK_ID,
+              title: 'Rollout plan',
+              description: null,
+              priority: 'medium',
+              dueDate: null,
+              assignmentType: 'individual',
+              requiresReview: true,
+              status: 'active',
+              department: { id: DEPT_ID, name: 'Engineering' },
+              team: null,
+              createdAt: new Date('2026-12-01T06:00:00Z'),
+            }),
+          },
+          taskAssignment: {
+            create: vi.fn().mockResolvedValue({
+              id: 'asg-1',
+              status: 'todo',
+              employee: {
+                id: EMP_ID,
+                employeeCode: 'BST-10003',
+                firstName: 'Mehedi',
+                lastName: 'Alam',
+              },
+            }),
+          },
+          taskStatusEvent: { create: vi.fn().mockResolvedValue({}) },
+          notification: { create: vi.fn().mockResolvedValue({}) },
+          subTask: { create: subTaskCreate },
+          auditLog: { create: vi.fn().mockResolvedValue({}) },
+        }),
+      ),
+    } as unknown as PrismaService;
+    const repo = {
+      findCallerEmployeeContext: vi.fn().mockResolvedValue({
+        employeeId: null,
+        departmentId: null,
+        isActive: false,
+        headedDepartmentIds: [],
+      }),
+    } as unknown as TasksRepository;
+
+    const rfcEmpId = '44444444-4444-4444-8444-444444444444';
+    expect(
+      createTaskSchema.safeParse({
+        title: 'Rollout plan',
+        priority: 'medium',
+        assignmentType: 'individual',
+        assigneeId: rfcEmpId,
+        subTasks: [
+          { title: 'Prepare checklist', status: 'COMPLETED' },
+          { title: 'Notify stakeholders' },
+        ],
+      }).success,
+    ).toBe(true);
+
+    const service = new TasksService(prisma, repo);
+    const created = await service.createTask(
+      {
+        title: 'Rollout plan',
+        priority: 'medium',
+        assignmentType: 'individual',
+        assigneeId: EMP_ID,
+        subTasks: [
+          { title: 'Prepare checklist', status: 'COMPLETED' },
+          { title: 'Notify stakeholders', status: 'PENDING' },
+        ],
+      },
+      SUPER_ADMIN,
+    );
+
+    expect(subTaskCreate).toHaveBeenCalledTimes(2);
+    expect(created.subTaskProgress).toEqual({
+      total: 2,
+      completed: 1,
+      inProgress: 0,
+      pending: 1,
+      completionPercentage: 50,
+    });
+    expect(created.subTasks).toHaveLength(2);
+
+    const listed = await service.listTasks(SUPER_ADMIN, {
+      page: 1,
+      limit: 20,
+      sort: 'createdAt',
+      order: 'desc',
+    });
+    expect(listed.items[0].subTaskProgress).toEqual({
+      total: 2,
+      completed: 1,
+      inProgress: 0,
+      pending: 1,
+      completionPercentage: 50,
+    });
+  });
 });

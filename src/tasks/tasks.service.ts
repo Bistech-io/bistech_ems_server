@@ -23,6 +23,7 @@ import type {
   TeamBoardQueryDto,
 } from './dto/task-board.dto.js';
 import { TasksRepository } from './tasks.repository.js';
+import { computeSubTaskProgress } from './sub-task-progress.util.js';
 
 @Injectable()
 export class TasksService {
@@ -299,6 +300,45 @@ export class TasksService {
         }
       }
 
+      const createdSubTasks: Array<{
+        id: string;
+        taskId: string;
+        title: string;
+        description: string | null;
+        status: string;
+        completedAt: string | null;
+        createdAt: string;
+        updatedAt: string;
+      }> = [];
+
+      if (dto.subTasks && dto.subTasks.length > 0) {
+        const now = new Date();
+        for (const sub of dto.subTasks) {
+          const status = sub.status ?? 'PENDING';
+          const createdSub = await tx.subTask.create({
+            data: {
+              organizationId: orgId,
+              taskId: task.id,
+              createdBy: caller.userId,
+              title: sub.title,
+              description: sub.description ?? null,
+              status,
+              completedAt: status === 'COMPLETED' ? now : null,
+            },
+          });
+          createdSubTasks.push({
+            id: createdSub.id,
+            taskId: createdSub.taskId,
+            title: createdSub.title,
+            description: createdSub.description,
+            status: createdSub.status,
+            completedAt: createdSub.completedAt ? createdSub.completedAt.toISOString() : null,
+            createdAt: createdSub.createdAt.toISOString(),
+            updatedAt: createdSub.updatedAt.toISOString(),
+          });
+        }
+      }
+
       await tx.auditLog.create({
         data: {
           organizationId: orgId,
@@ -311,6 +351,7 @@ export class TasksService {
             departmentId,
             teamId,
             assigneeCount: assignees.length,
+            subTaskCount: createdSubTasks.length,
           },
         },
       });
@@ -327,6 +368,8 @@ export class TasksService {
         department: task.department,
         team: task.team,
         progress: { done: 0, total: assignees.length },
+        subTaskProgress: computeSubTaskProgress(createdSubTasks),
+        subTasks: createdSubTasks,
         assignments: createdAssignments,
         createdAt: task.createdAt.toISOString(),
       };
@@ -445,6 +488,9 @@ export class TasksService {
               },
             },
           },
+          subTasks: {
+            select: { status: true },
+          },
         },
       }),
     ]);
@@ -463,6 +509,7 @@ export class TasksService {
         team: t.team,
         creator: t.creator,
         progress: this.computeProgress(t.assignments),
+        subTaskProgress: computeSubTaskProgress(t.subTasks ?? []),
         assignments: t.assignments.map((a) => ({
           id: a.id,
           status: a.status,
@@ -513,6 +560,12 @@ export class TasksService {
             },
           },
         },
+        subTasks: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          include: {
+            creator: { select: { id: true, displayName: true, email: true } },
+          },
+        },
       },
     });
 
@@ -537,6 +590,8 @@ export class TasksService {
       });
     }
 
+    const taskSubTasks = task.subTasks ?? [];
+
     return {
       id: task.id,
       title: task.title,
@@ -552,6 +607,18 @@ export class TasksService {
       team: task.team,
       creator: task.creator,
       progress: this.computeProgress(task.assignments),
+      subTaskProgress: computeSubTaskProgress(taskSubTasks),
+      subTasks: taskSubTasks.map((st) => ({
+        id: st.id,
+        taskId: st.taskId,
+        title: st.title,
+        description: st.description,
+        status: st.status,
+        creator: st.creator,
+        completedAt: st.completedAt ? st.completedAt.toISOString() : null,
+        createdAt: st.createdAt.toISOString(),
+        updatedAt: st.updatedAt.toISOString(),
+      })),
       assignments: task.assignments.map((a) => ({
         id: a.id,
         status: a.status,
