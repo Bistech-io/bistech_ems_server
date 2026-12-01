@@ -14,7 +14,9 @@ import type {
   AssignTaskDto,
   CancelTaskDto,
   CreateTaskDto,
+  DeleteOldTasksQueryDto,
   ListTasksQueryDto,
+  TaskOlderThanRange,
   UpdateTaskDto,
 } from './dto/task.dto.js';
 import type {
@@ -42,10 +44,51 @@ export class TasksService {
     return { done, total: active.length };
   }
 
-  private getTwoMonthsAgoCutoff(): Date {
+  private getOlderThanCutoff(range: TaskOlderThanRange): Date {
     const cutoff = new Date();
-    cutoff.setUTCMonth(cutoff.getUTCMonth() - 2);
+    switch (range) {
+      case '1w':
+        cutoff.setUTCDate(cutoff.getUTCDate() - 7);
+        break;
+      case '2w':
+        cutoff.setUTCDate(cutoff.getUTCDate() - 14);
+        break;
+      case '1m':
+        cutoff.setUTCMonth(cutoff.getUTCMonth() - 1);
+        break;
+      case '2m':
+        cutoff.setUTCMonth(cutoff.getUTCMonth() - 2);
+        break;
+    }
     return cutoff;
+  }
+
+  private buildCreatedAtFilter(params: {
+    ageBucket?: 'recent' | 'older' | 'all';
+    olderThan?: TaskOlderThanRange;
+    createdFrom?: string;
+    createdTo?: string;
+  }): { gte?: Date; lte?: Date; lt?: Date } | undefined {
+    if (params.olderThan) {
+      return { lt: this.getOlderThanCutoff(params.olderThan) };
+    }
+    if (params.createdFrom || params.createdTo) {
+      const range: { gte?: Date; lte?: Date } = {};
+      if (params.createdFrom) {
+        range.gte = new Date(`${params.createdFrom}T00:00:00.000Z`);
+      }
+      if (params.createdTo) {
+        range.lte = new Date(`${params.createdTo}T23:59:59.999Z`);
+      }
+      return range;
+    }
+    if (params.ageBucket === 'recent') {
+      return { gte: this.getOlderThanCutoff('2m') };
+    }
+    if (params.ageBucket === 'older') {
+      return { lt: this.getOlderThanCutoff('2m') };
+    }
+    return undefined;
   }
 
   private async deleteTasksInTransaction(
@@ -503,9 +546,9 @@ export class TasksService {
       where.dueDate = dueDateFilter;
     }
 
-    if (query.ageBucket === 'recent' || query.ageBucket === 'older') {
-      const cutoff = this.getTwoMonthsAgoCutoff();
-      where.createdAt = query.ageBucket === 'recent' ? { gte: cutoff } : { lt: cutoff };
+    const createdAtFilter = this.buildCreatedAtFilter(query);
+    if (createdAtFilter) {
+      where.createdAt = createdAtFilter;
     }
 
     const skip = (query.page - 1) * query.limit;
@@ -931,8 +974,8 @@ export class TasksService {
     });
   }
 
-  /** Permanently deletes all tasks created more than 2 months ago (Super Admin only). */
-  async deleteOldTasks(caller: AuthenticatedUser) {
+  /** Permanently deletes tasks matching an age preset or custom date range (Super Admin only). */
+  async deleteOldTasks(caller: AuthenticatedUser, filter: DeleteOldTasksQueryDto = {}) {
     if (!caller.roles.includes('super_admin')) {
       throw new ForbiddenException({
         code: 'FORBIDDEN',
@@ -941,13 +984,17 @@ export class TasksService {
     }
 
     const orgId = caller.organizationId;
-    const cutoff = this.getTwoMonthsAgoCutoff();
+    const effectiveOlderThan =
+      filter.olderThan ?? (!filter.createdFrom && !filter.createdTo ? '2m' : null);
+    const createdAtFilter = this.buildCreatedAtFilter(filter) ?? {
+      lt: this.getOlderThanCutoff('2m'),
+    };
 
     return this.prisma.$transaction(async (tx) => {
       const oldTasks = await tx.task.findMany({
         where: {
           organizationId: orgId,
-          createdAt: { lt: cutoff },
+          createdAt: createdAtFilter,
         },
         select: { id: true },
       });
@@ -968,7 +1015,9 @@ export class TasksService {
           entityId: orgId,
           metadata: {
             deletedCount: taskIds.length,
-            cutoffIso: cutoff.toISOString(),
+            olderThan: effectiveOlderThan,
+            createdFrom: filter.createdFrom ?? null,
+            createdTo: filter.createdTo ?? null,
           },
         },
       });

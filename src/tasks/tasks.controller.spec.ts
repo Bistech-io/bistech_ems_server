@@ -49,20 +49,32 @@ describe('TasksController DELETE & ageBucket HTTP routes', () => {
       },
     ];
 
+    const matchesCreatedAtFilter = (
+      createdAt: Date,
+      filter?: { lt?: Date; gte?: Date; lte?: Date },
+    ) => {
+      if (!filter) return true;
+      if (filter.lt && !(createdAt < filter.lt)) return false;
+      if (filter.gte && !(createdAt >= filter.gte)) return false;
+      if (filter.lte && !(createdAt <= filter.lte)) return false;
+      return true;
+    };
+
     const prismaMock = {
       task: {
         count: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
-          if (where.createdAt && typeof where.createdAt === 'object' && 'lt' in where.createdAt) {
-            const cutoff = (where.createdAt as { lt: Date }).lt;
-            return tasks.filter((t) => t.createdAt < cutoff).length;
-          }
-          return tasks.length;
+          const filter =
+            where.createdAt && typeof where.createdAt === 'object'
+              ? (where.createdAt as { lt?: Date; gte?: Date; lte?: Date })
+              : undefined;
+          return tasks.filter((t) => matchesCreatedAtFilter(t.createdAt, filter)).length;
         }),
         findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
-          const matched =
-            where.createdAt && typeof where.createdAt === 'object' && 'lt' in where.createdAt
-              ? tasks.filter((t) => t.createdAt < (where.createdAt as { lt: Date }).lt)
-              : tasks;
+          const filter =
+            where.createdAt && typeof where.createdAt === 'object'
+              ? (where.createdAt as { lt?: Date; gte?: Date; lte?: Date })
+              : undefined;
+          const matched = tasks.filter((t) => matchesCreatedAtFilter(t.createdAt, filter));
           return matched.map((t) => ({
             id: t.id,
             title: t.title,
@@ -87,11 +99,17 @@ describe('TasksController DELETE & ageBucket HTTP routes', () => {
             findUnique: vi.fn(async ({ where }: { where: { organizationId_id: { id: string } } }) => {
               return tasks.find((t) => t.id === where.organizationId_id.id) ?? null;
             }),
-            findMany: vi.fn(async ({ where }: { where: { createdAt: { lt: Date } } }) => {
-              return tasks
-                .filter((t) => t.createdAt < where.createdAt.lt)
-                .map((t) => ({ id: t.id }));
-            }),
+            findMany: vi.fn(
+              async ({
+                where,
+              }: {
+                where: { createdAt?: { lt?: Date; gte?: Date; lte?: Date } };
+              }) => {
+                return tasks
+                  .filter((t) => matchesCreatedAtFilter(t.createdAt, where.createdAt))
+                  .map((t) => ({ id: t.id }));
+              },
+            ),
             deleteMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) => {
               const before = tasks.length;
               tasks = tasks.filter((t) => !where.id.in.includes(t.id));
@@ -164,14 +182,26 @@ describe('TasksController DELETE & ageBucket HTTP routes', () => {
       .expect(403);
 
     const oldListRes = await request(app.getHttpServer())
-      .get('/api/v1/tasks?ageBucket=older')
+      .get('/api/v1/tasks?olderThan=1m')
       .set('x-test-actor', 'super_admin')
       .expect(200);
     expect(oldListRes.body.data).toHaveLength(1);
     expect(oldListRes.body.data[0].id).toBe(OLD_TASK_ID);
 
+    const oldYear = new Date(oldListRes.body.data[0].createdAt).getUTCFullYear();
+    const customListRes = await request(app.getHttpServer())
+      .get(`/api/v1/tasks?createdFrom=${oldYear}-01-01&createdTo=${oldYear}-12-31`)
+      .set('x-test-actor', 'super_admin')
+      .expect(200);
+    expect(customListRes.body.data.some((t: { id: string }) => t.id === OLD_TASK_ID)).toBe(true);
+
+    await request(app.getHttpServer())
+      .delete('/api/v1/tasks/old?createdFrom=2026-10-10&createdTo=2026-09-01')
+      .set('x-test-actor', 'super_admin')
+      .expect(400);
+
     const purgeRes = await request(app.getHttpServer())
-      .delete('/api/v1/tasks/old')
+      .delete('/api/v1/tasks/old?olderThan=1w')
       .set('x-test-actor', 'super_admin')
       .expect(200);
     expect(purgeRes.body.data).toEqual({ deletedCount: 1 });

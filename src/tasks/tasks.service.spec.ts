@@ -1146,16 +1146,47 @@ describe('TasksService', () => {
       }),
     );
 
-    const purged = await service.deleteOldTasks(SUPER_ADMIN);
-    expect(purged).toEqual({ deletedCount: 2 });
+    const purgedDefault = await service.deleteOldTasks(SUPER_ADMIN);
+    expect(purgedDefault).toEqual({ deletedCount: 2 });
     expect(auditCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ action: 'task.old_purged' }),
+        data: expect.objectContaining({
+          action: 'task.old_purged',
+          metadata: expect.objectContaining({ olderThan: '2m' }),
+        }),
+      }),
+    );
+
+    const purgedOneWeek = await service.deleteOldTasks(SUPER_ADMIN, { olderThan: '1w' });
+    expect(purgedOneWeek).toEqual({ deletedCount: 2 });
+    expect(auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'task.old_purged',
+          metadata: expect.objectContaining({ olderThan: '1w' }),
+        }),
+      }),
+    );
+
+    const purgedCustom = await service.deleteOldTasks(SUPER_ADMIN, {
+      createdFrom: '2026-08-01',
+      createdTo: '2026-09-30',
+    });
+    expect(purgedCustom).toEqual({ deletedCount: 2 });
+    expect(auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'task.old_purged',
+          metadata: expect.objectContaining({
+            createdFrom: '2026-08-01',
+            createdTo: '2026-09-30',
+          }),
+        }),
       }),
     );
   });
 
-  it('filters listTasks by createdAt when ageBucket is older or recent', async () => {
+  it('filters listTasks by createdAt when olderThan preset or custom date range is provided', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const count = vi.fn().mockResolvedValue(0);
     const prisma = {
@@ -1177,12 +1208,31 @@ describe('TasksService', () => {
       limit: 20,
       sort: 'createdAt',
       order: 'desc',
-      ageBucket: 'older',
+      olderThan: '2w',
     });
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           createdAt: { lt: expect.any(Date) },
+        }),
+      }),
+    );
+
+    await service.listTasks(SUPER_ADMIN, {
+      page: 1,
+      limit: 20,
+      sort: 'createdAt',
+      order: 'desc',
+      createdFrom: '2026-08-01',
+      createdTo: '2026-09-15',
+    });
+    expect(findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          createdAt: {
+            gte: new Date('2026-08-01T00:00:00.000Z'),
+            lte: new Date('2026-09-15T23:59:59.999Z'),
+          },
         }),
       }),
     );
