@@ -116,6 +116,7 @@ export const listTasksQuerySchema = z
     dueFrom: z.string().regex(ISO_DATE_RE, 'dueFrom must be YYYY-MM-DD').optional(),
     dueTo: z.string().regex(ISO_DATE_RE, 'dueTo must be YYYY-MM-DD').optional(),
     overdue: z.enum(['true', 'false']).optional(),
+    ageBucket: z.enum(['recent', 'older', 'all']).optional(),
     sort: z.enum(['dueDate', 'priority', 'createdAt']).default('createdAt'),
     order: z.enum(['asc', 'desc']).default('desc'),
     page: z.coerce.number().int().min(1).default(1),

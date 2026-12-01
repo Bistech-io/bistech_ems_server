@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   HttpCode,
@@ -308,6 +309,41 @@ export class TasksController {
     return {
       success: true,
       message: 'Task cancelled successfully',
+      data,
+      meta: null,
+    };
+  }
+
+  @Delete('old')
+  @HttpCode(HttpStatus.OK)
+  async deleteOldTasks(@Req() req: Request) {
+    const data = await this.tasksService.deleteOldTasks(req.user!);
+
+    return {
+      success: true,
+      message: 'Old tasks deleted successfully',
+      data,
+      meta: null,
+    };
+  }
+
+  @Delete(':id')
+  @HttpCode(HttpStatus.OK)
+  async deleteTask(@Param('id') id: string, @Req() req: Request) {
+    const idCheck = uuidParamSchema.safeParse(id);
+    if (!idCheck.success) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        details: [{ field: 'id', message: 'id must be a valid UUID' }],
+      });
+    }
+
+    const data = await this.tasksService.deleteTask(idCheck.data, req.user!);
+
+    return {
+      success: true,
+      message: 'Task deleted successfully',
       data,
       meta: null,
     };

@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { vi } from 'vitest';
@@ -1082,5 +1083,123 @@ describe('TasksService', () => {
       pending: 1,
       completionPercentage: 50,
     });
+  });
+
+  it('allows only super_admin to delete tasks and purge 2-month-old tasks', async () => {
+    const subTaskDeleteMany = vi.fn().mockResolvedValue({ count: 1 });
+    const commentDeleteMany = vi.fn().mockResolvedValue({ count: 1 });
+    const submissionDeleteMany = vi.fn().mockResolvedValue({ count: 1 });
+    const eventDeleteMany = vi.fn().mockResolvedValue({ count: 1 });
+    const assignmentDeleteMany = vi.fn().mockResolvedValue({ count: 1 });
+    const taskDeleteMany = vi.fn().mockResolvedValue({ count: 1 });
+    const auditCreate = vi.fn().mockResolvedValue({});
+
+    const prisma = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          task: {
+            findUnique: vi.fn().mockResolvedValue({ id: TASK_ID, title: 'Delete me' }),
+            findMany: vi.fn().mockResolvedValue([{ id: 'old-task-1' }, { id: 'old-task-2' }]),
+            deleteMany: taskDeleteMany,
+          },
+          subTask: { deleteMany: subTaskDeleteMany },
+          taskComment: { deleteMany: commentDeleteMany },
+          taskAssignment: {
+            findMany: vi.fn().mockResolvedValue([{ id: 'asg-1' }]),
+            deleteMany: assignmentDeleteMany,
+          },
+          taskSubmission: { deleteMany: submissionDeleteMany },
+          taskStatusEvent: { deleteMany: eventDeleteMany },
+          auditLog: { create: auditCreate },
+        }),
+      ),
+    } as unknown as PrismaService;
+    const repo = {
+      findCallerEmployeeContext: vi.fn().mockResolvedValue({
+        employeeId: EMP_ID,
+        departmentId: DEPT_ID,
+        isActive: true,
+        headedDepartmentIds: [],
+      }),
+    } as unknown as TasksRepository;
+
+    const service = new TasksService(prisma, repo);
+
+    await expect(service.deleteTask(TASK_ID, EMPLOYEE_CALLER)).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(service.deleteOldTasks(EMPLOYEE_CALLER)).rejects.toThrow(
+      ForbiddenException,
+    );
+
+    const deleted = await service.deleteTask(TASK_ID, SUPER_ADMIN);
+    expect(deleted).toEqual({ id: TASK_ID, deleted: true });
+    expect(subTaskDeleteMany).toHaveBeenCalled();
+    expect(commentDeleteMany).toHaveBeenCalled();
+    expect(submissionDeleteMany).toHaveBeenCalled();
+    expect(eventDeleteMany).toHaveBeenCalled();
+    expect(assignmentDeleteMany).toHaveBeenCalled();
+    expect(taskDeleteMany).toHaveBeenCalled();
+    expect(auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: 'task.deleted', entityId: TASK_ID }),
+      }),
+    );
+
+    const purged = await service.deleteOldTasks(SUPER_ADMIN);
+    expect(purged).toEqual({ deletedCount: 2 });
+    expect(auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: 'task.old_purged' }),
+      }),
+    );
+  });
+
+  it('filters listTasks by createdAt when ageBucket is older or recent', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const count = vi.fn().mockResolvedValue(0);
+    const prisma = {
+      task: { count, findMany },
+    } as unknown as PrismaService;
+    const repo = {
+      findCallerEmployeeContext: vi.fn().mockResolvedValue({
+        employeeId: null,
+        departmentId: null,
+        isActive: false,
+        headedDepartmentIds: [],
+      }),
+    } as unknown as TasksRepository;
+
+    const service = new TasksService(prisma, repo);
+
+    await service.listTasks(SUPER_ADMIN, {
+      page: 1,
+      limit: 20,
+      sort: 'createdAt',
+      order: 'desc',
+      ageBucket: 'older',
+    });
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          createdAt: { lt: expect.any(Date) },
+        }),
+      }),
+    );
+
+    await service.listTasks(SUPER_ADMIN, {
+      page: 1,
+      limit: 20,
+      sort: 'createdAt',
+      order: 'desc',
+      ageBucket: 'recent',
+    });
+    expect(findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          createdAt: { gte: expect.any(Date) },
+        }),
+      }),
+    );
   });
 });

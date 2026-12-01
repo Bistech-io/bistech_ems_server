@@ -42,6 +42,49 @@ export class TasksService {
     return { done, total: active.length };
   }
 
+  private getTwoMonthsAgoCutoff(): Date {
+    const cutoff = new Date();
+    cutoff.setUTCMonth(cutoff.getUTCMonth() - 2);
+    return cutoff;
+  }
+
+  private async deleteTasksInTransaction(
+    tx: any,
+    orgId: string,
+    taskIds: string[],
+  ): Promise<void> {
+    if (taskIds.length === 0) return;
+
+    await tx.subTask.deleteMany({
+      where: { organizationId: orgId, taskId: { in: taskIds } },
+    });
+    await tx.taskComment.deleteMany({
+      where: { organizationId: orgId, taskId: { in: taskIds } },
+    });
+
+    const assignments: Array<{ id: string }> = await tx.taskAssignment.findMany({
+      where: { organizationId: orgId, taskId: { in: taskIds } },
+      select: { id: true },
+    });
+    const assignmentIds = assignments.map((a) => a.id);
+
+    if (assignmentIds.length > 0) {
+      await tx.taskSubmission.deleteMany({
+        where: { organizationId: orgId, assignmentId: { in: assignmentIds } },
+      });
+      await tx.taskStatusEvent.deleteMany({
+        where: { organizationId: orgId, assignmentId: { in: assignmentIds } },
+      });
+      await tx.taskAssignment.deleteMany({
+        where: { organizationId: orgId, id: { in: assignmentIds } },
+      });
+    }
+
+    await tx.task.deleteMany({
+      where: { organizationId: orgId, id: { in: taskIds } },
+    });
+  }
+
   async createTask(
     dto: CreateTaskDto,
     caller: AuthenticatedUser,
@@ -460,6 +503,11 @@ export class TasksService {
       where.dueDate = dueDateFilter;
     }
 
+    if (query.ageBucket === 'recent' || query.ageBucket === 'older') {
+      const cutoff = this.getTwoMonthsAgoCutoff();
+      where.createdAt = query.ageBucket === 'recent' ? { gte: cutoff } : { lt: cutoff };
+    }
+
     const skip = (query.page - 1) * query.limit;
     const orderBy = { [query.sort]: query.order };
 
@@ -839,6 +887,93 @@ export class TasksService {
         cancelReason: updated.cancelReason,
         cancelledAssignmentsCount: openAssignments.length,
       };
+    });
+  }
+
+  /** Permanently deletes a single task and its children (Super Admin only). */
+  async deleteTask(taskId: string, caller: AuthenticatedUser) {
+    if (!caller.roles.includes('super_admin')) {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'Only Super Admins can permanently delete tasks',
+      });
+    }
+
+    const orgId = caller.organizationId;
+
+    return this.prisma.$transaction(async (tx) => {
+      const task = await tx.task.findUnique({
+        where: { organizationId_id: { organizationId: orgId, id: taskId } },
+        select: { id: true, title: true },
+      });
+
+      if (!task) {
+        throw new NotFoundException({
+          code: 'NOT_FOUND',
+          message: 'Task not found',
+        });
+      }
+
+      await this.deleteTasksInTransaction(tx, orgId, [task.id]);
+
+      await tx.auditLog.create({
+        data: {
+          organizationId: orgId,
+          actorUserId: caller.userId,
+          action: 'task.deleted',
+          entityType: 'task',
+          entityId: taskId,
+          metadata: { title: task.title },
+        },
+      });
+
+      return { id: taskId, deleted: true };
+    });
+  }
+
+  /** Permanently deletes all tasks created more than 2 months ago (Super Admin only). */
+  async deleteOldTasks(caller: AuthenticatedUser) {
+    if (!caller.roles.includes('super_admin')) {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'Only Super Admins can purge old tasks',
+      });
+    }
+
+    const orgId = caller.organizationId;
+    const cutoff = this.getTwoMonthsAgoCutoff();
+
+    return this.prisma.$transaction(async (tx) => {
+      const oldTasks = await tx.task.findMany({
+        where: {
+          organizationId: orgId,
+          createdAt: { lt: cutoff },
+        },
+        select: { id: true },
+      });
+
+      if (oldTasks.length === 0) {
+        return { deletedCount: 0 };
+      }
+
+      const taskIds = oldTasks.map((t) => t.id);
+      await this.deleteTasksInTransaction(tx, orgId, taskIds);
+
+      await tx.auditLog.create({
+        data: {
+          organizationId: orgId,
+          actorUserId: caller.userId,
+          action: 'task.old_purged',
+          entityType: 'task',
+          entityId: orgId,
+          metadata: {
+            deletedCount: taskIds.length,
+            cutoffIso: cutoff.toISOString(),
+          },
+        },
+      });
+
+      return { deletedCount: taskIds.length };
     });
   }
 
