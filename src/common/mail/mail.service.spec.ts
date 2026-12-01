@@ -1,0 +1,80 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MailService } from './mail.service.js';
+
+const sendMock = vi.fn();
+
+vi.mock('resend', () => ({
+  Resend: vi.fn().mockImplementation(function MockResend() {
+    return {
+      emails: {
+        send: sendMock,
+      },
+    };
+  }),
+}));
+
+describe('MailService (Resend)', () => {
+  const originalEnv = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    sendMock.mockReset();
+  });
+
+  it('builds password reset URL cleanly from FRONTEND_URL', () => {
+    process.env.FRONTEND_URL = 'https://ems.bistech.io/';
+    const service = new MailService();
+    expect(service.buildPasswordResetUrl('abc123')).toBe(
+      'https://ems.bistech.io/reset-password?token=abc123',
+    );
+  });
+
+  it('skips sending when RESEND_API_KEY is not configured', async () => {
+    delete process.env.RESEND_API_KEY;
+    const service = new MailService();
+
+    await service.sendPasswordResetEmail({
+      to: 'siam.bistech@gmail.com',
+      recipientName: 'Siam',
+      resetUrl: 'https://ems.bistech.io/reset-password?token=abc123',
+    });
+
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('sends password reset email via Resend SDK when configured and surfaces API errors', async () => {
+    process.env.RESEND_API_KEY = 're_test_key';
+    process.env.MAIL_FROM = 'onboarding@resend.dev';
+
+    sendMock.mockResolvedValueOnce({ data: { id: 'email-123' }, error: null });
+    const service = new MailService();
+
+    await service.sendPasswordResetEmail({
+      to: 'siam.bistech@gmail.com',
+      recipientName: 'Siam',
+      resetUrl: 'https://ems.bistech.io/reset-password?token=rawtok',
+    });
+
+    expect(sendMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        from: 'onboarding@resend.dev',
+        to: 'siam.bistech@gmail.com',
+        subject: 'Reset your BisTech EMS password',
+        html: expect.stringContaining('https://ems.bistech.io/reset-password?token=rawtok'),
+      }),
+    );
+
+    sendMock.mockResolvedValueOnce({
+      data: null,
+      error: { name: 'validation_error', message: 'Domain not verified' },
+    });
+
+    await expect(
+      service.sendPasswordResetEmail({
+        to: 'other@example.com',
+        recipientName: 'Other',
+        resetUrl: 'https://ems.bistech.io/reset-password?token=rawtok2',
+      }),
+    ).rejects.toThrow('Resend email failed (validation_error): Domain not verified');
+  });
+});

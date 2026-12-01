@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import nodemailer, { type Transporter } from 'nodemailer';
+import { Resend } from 'resend';
 
 export interface SendPasswordResetEmailParams {
   to: string;
@@ -20,23 +20,9 @@ export class MailService {
     return `${this.getFrontendUrl()}/reset-password?token=${encodeURIComponent(rawToken)}`;
   }
 
-  private createTransporter(): Transporter | null {
-    const host = process.env.SMTP_HOST?.trim();
-    if (!host) {
-      return null;
-    }
-
-    const parsedPort = Number(process.env.SMTP_PORT?.trim() || '587');
-    const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 587;
-    const user = process.env.SMTP_USER?.trim();
-    const pass = process.env.SMTP_PASS?.trim();
-
-    return nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
-      ...(user && pass ? { auth: { user, pass } } : {}),
-    });
+  private getResendApiKey(): string | null {
+    const key = process.env.RESEND_API_KEY?.trim();
+    return key ? key : null;
   }
 
   private escapeHtml(input: string): string {
@@ -49,27 +35,28 @@ export class MailService {
   }
 
   async sendPasswordResetEmail(params: SendPasswordResetEmailParams): Promise<void> {
-    const transporter = this.createTransporter();
+    const apiKey = this.getResendApiKey();
     const safeName = params.recipientName?.trim() || 'there';
 
-    if (!transporter) {
+    if (!apiKey) {
       if (process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test') {
         this.logger.log(
-          `[Dev] SMTP_HOST not configured. Password reset link for ${params.to}: ${params.resetUrl}`,
+          `[Dev] RESEND_API_KEY not configured. Password reset link for ${params.to}: ${params.resetUrl}`,
         );
       }
       return;
     }
 
     const from =
+      process.env.RESEND_FROM?.trim() ||
       process.env.MAIL_FROM?.trim() ||
-      process.env.SMTP_USER?.trim() ||
-      'BisTech EMS <no-reply@bistech.io>';
+      'BisTech EMS <onboarding@resend.dev>';
 
     const escapedName = this.escapeHtml(safeName);
     const escapedUrl = this.escapeHtml(params.resetUrl);
 
-    await transporter.sendMail({
+    const resend = new Resend(apiKey);
+    const { data, error } = await resend.emails.send({
       from,
       to: params.to,
       subject: 'Reset your BisTech EMS password',
@@ -96,5 +83,13 @@ export class MailService {
         </div>
       `.trim(),
     });
+
+    if (error) {
+      throw new Error(`Resend email failed (${error.name}): ${error.message}`);
+    }
+
+    if (data?.id) {
+      this.logger.log(`Password reset email queued via Resend (id=${data.id})`);
+    }
   }
 }
