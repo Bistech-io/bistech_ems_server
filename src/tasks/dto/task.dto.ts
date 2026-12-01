@@ -13,16 +13,21 @@ export const createTaskSchema = z
       .optional(),
     assignmentType: z.enum(['self', 'individual', 'team']),
     assigneeId: z.string().uuid('assigneeId must be a valid UUID').optional(),
+    assigneeIds: z
+      .array(z.string().uuid('Each assigneeId must be a valid UUID'))
+      .min(1, 'At least one assignee is required')
+      .max(50, 'At most 50 assignees are allowed')
+      .optional(),
     teamId: z.string().uuid('teamId must be a valid UUID').optional(),
     requiresReview: z.boolean().optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
     if (data.assignmentType === 'self') {
-      if (data.assigneeId !== undefined) {
+      if (data.assigneeId !== undefined || data.assigneeIds !== undefined) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['assigneeId'],
+          path: [data.assigneeIds !== undefined ? 'assigneeIds' : 'assigneeId'],
           message: 'assigneeId must not be set for self tasks',
         });
       }
@@ -34,11 +39,14 @@ export const createTaskSchema = z
         });
       }
     } else if (data.assignmentType === 'individual') {
-      if (!data.assigneeId) {
+      const hasAnyAssignee =
+        Boolean(data.assigneeId) ||
+        (Array.isArray(data.assigneeIds) && data.assigneeIds.length > 0);
+      if (!hasAnyAssignee) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['assigneeId'],
-          message: 'assigneeId is required for individual tasks',
+          path: ['assigneeIds'],
+          message: 'At least one assignee is required for individual tasks',
         });
       }
       if (data.teamId !== undefined) {
@@ -56,10 +64,10 @@ export const createTaskSchema = z
           message: 'teamId is required for team tasks',
         });
       }
-      if (data.assigneeId !== undefined) {
+      if (data.assigneeId !== undefined || data.assigneeIds !== undefined) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['assigneeId'],
+          path: [data.assigneeIds !== undefined ? 'assigneeIds' : 'assigneeId'],
           message: 'assigneeId must not be set for team tasks',
         });
       }

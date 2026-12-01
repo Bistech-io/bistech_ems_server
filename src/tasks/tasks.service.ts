@@ -102,38 +102,65 @@ export class TasksService {
         });
       }
 
-      const targetEmp = await this.prisma.employee.findFirst({
-        where: { organizationId: orgId, id: dto.assigneeId! },
-        select: {
-          id: true,
-          userId: true,
-          departmentId: true,
-          employmentStatus: true,
-        },
-      });
+      const requestedIds = Array.from(
+        new Set([
+          ...(dto.assigneeId ? [dto.assigneeId] : []),
+          ...(dto.assigneeIds ?? []),
+        ]),
+      );
 
-      if (!targetEmp) {
-        throw new NotFoundException({
-          code: 'NOT_FOUND',
-          message: 'Assignee employee not found',
-        });
-      }
-      if (!isSuperAdmin && !callerCtx.headedDepartmentIds.includes(targetEmp.departmentId)) {
-        throw new NotFoundException({
-          code: 'NOT_FOUND',
-          message: 'Assignee employee not found',
-        });
-      }
-      if (targetEmp.employmentStatus !== 'active') {
-        throw new UnprocessableEntityException({
-          code: 'ASSIGNEE_INACTIVE',
-          message: 'Cannot assign task to an inactive employee',
-        });
+      const targetEmps =
+        requestedIds.length === 1
+          ? (() =>
+              this.prisma.employee
+                .findFirst({
+                  where: { organizationId: orgId, id: requestedIds[0] },
+                  select: {
+                    id: true,
+                    userId: true,
+                    departmentId: true,
+                    employmentStatus: true,
+                  },
+                })
+                .then((emp) => (emp ? [emp] : [])))()
+          : this.prisma.employee.findMany({
+              where: { organizationId: orgId, id: { in: requestedIds } },
+              select: {
+                id: true,
+                userId: true,
+                departmentId: true,
+                employmentStatus: true,
+              },
+            });
+
+      const resolvedEmps = await targetEmps;
+      const empById = new Map(resolvedEmps.map((e) => [e.id, e]));
+
+      for (const id of requestedIds) {
+        const targetEmp = empById.get(id);
+        if (
+          !targetEmp ||
+          (!isSuperAdmin && !callerCtx.headedDepartmentIds.includes(targetEmp.departmentId))
+        ) {
+          throw new NotFoundException({
+            code: 'NOT_FOUND',
+            message: 'Assignee employee not found',
+          });
+        }
+        if (targetEmp.employmentStatus !== 'active') {
+          throw new UnprocessableEntityException({
+            code: 'ASSIGNEE_INACTIVE',
+            message: 'Cannot assign task to an inactive employee',
+          });
+        }
       }
 
-      departmentId = targetEmp.departmentId;
+      departmentId = empById.get(requestedIds[0])!.departmentId;
       requiresReview = dto.requiresReview ?? true;
-      assignees = [{ employeeId: targetEmp.id, userId: targetEmp.userId }];
+      assignees = requestedIds.map((id) => {
+        const emp = empById.get(id)!;
+        return { employeeId: emp.id, userId: emp.userId };
+      });
     } else {
       if (!isSuperAdmin && !isDeptHead) {
         throw new ForbiddenException({
