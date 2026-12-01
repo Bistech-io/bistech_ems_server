@@ -19,12 +19,19 @@ export const verifyOtpSchema = z
 
 export type VerifyOtpDto = z.infer<typeof verifyOtpSchema>;
 
+export const strongPasswordSchema = z
+  .string()
+  .min(8, 'Password must be at least 8 characters')
+  .max(128, 'Password cannot exceed 128 characters')
+  .regex(/[a-z]/, 'Password must include at least one lowercase letter')
+  .regex(/[A-Z]/, 'Password must include at least one uppercase letter')
+  .regex(/[0-9]/, 'Password must include at least one number')
+  .regex(/[^A-Za-z0-9]/, 'Password must include at least one special character');
+
 export const resetPasswordSchema = z
   .object({
-    newPassword: z
-      .string()
-      .min(8, 'Password must be at least 8 characters')
-      .max(128, 'Password cannot exceed 128 characters'),
+    token: z.string().trim().min(1, 'Reset token is required').max(256).optional(),
+    newPassword: strongPasswordSchema,
     resetToken: z.string().trim().min(1).optional(),
     currentPassword: z.string().min(1).max(128).optional(),
   })
