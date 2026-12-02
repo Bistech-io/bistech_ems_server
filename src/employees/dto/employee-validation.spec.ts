@@ -45,7 +45,7 @@ describe('Employee DTO Input Validation', () => {
 
     it('rejects non-numeric characters in work phone, personal phone, and emergency contact phone', () => {
       expect(
-        createEmployeeSchema.safeParse({ ...validBase, phone: '+8801711000099' }).success,
+        createEmployeeSchema.safeParse({ ...validBase, phone: 'abc123' }).success,
       ).toBe(false);
       expect(
         createEmployeeSchema.safeParse({
@@ -92,7 +92,7 @@ describe('Employee DTO Input Validation', () => {
     it('rejects non-alphabetic firstName/lastName and non-numeric phone', () => {
       expect(updateEmployeeSchema.safeParse({ firstName: 'Ashik1' }).success).toBe(false);
       expect(updateEmployeeSchema.safeParse({ lastName: 'Rahman!' }).success).toBe(false);
-      expect(updateEmployeeSchema.safeParse({ phone: '+8801711' }).success).toBe(false);
+      expect(updateEmployeeSchema.safeParse({ phone: '01711-abc' }).success).toBe(false);
     });
   });
 
@@ -100,7 +100,7 @@ describe('Employee DTO Input Validation', () => {
     it('accepts numeric phones, YYYY-MM-DD dateOfBirth, and symbols/numbers in address/emergency name', () => {
       const result = updateEmployeeProfileSchema.safeParse({
         dateOfBirth: '1998-05-14',
-        personalPhone: '01811000088',
+        personalPhone: '+8801811000088',
         emergencyContactPhone: '01911000077',
         addressLine: 'Apt #4B, Road 12/A!',
         emergencyContactName: 'Guardian #1 (Mom)',
@@ -110,7 +110,7 @@ describe('Employee DTO Input Validation', () => {
 
     it('rejects non-numeric personalPhone and emergencyContactPhone', () => {
       expect(
-        updateEmployeeProfileSchema.safeParse({ personalPhone: '+8801811000088' }).success,
+        updateEmployeeProfileSchema.safeParse({ personalPhone: '01811-000088' }).success,
       ).toBe(false);
       expect(
         updateEmployeeProfileSchema.safeParse({ emergencyContactPhone: 'abc-123' }).success,
