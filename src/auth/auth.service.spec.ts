@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { UnauthorizedException, UnprocessableEntityException, BadRequestException } from '@nestjs/common';
+import {
+  UnauthorizedException,
+  UnprocessableEntityException,
+  BadRequestException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as argon2 from 'argon2';
 import { AuthService } from './auth.service.js';
@@ -318,6 +323,35 @@ describe('AuthService', () => {
         to: 'user@bistech.com',
         recipientName: 'Test User',
         resetUrl: `https://ems.example.com/reset-password?token=${rawToken}`,
+      });
+    });
+
+    it('clears token fields and throws ServiceUnavailableException when email delivery fails', async () => {
+      mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        organizationId: 'org-1',
+        username: 'siam',
+        email: 'other@bistech.com',
+        displayName: 'Test User',
+        accountStatus: 'active',
+        passwordResetExpiresAt: null,
+      });
+      mockPrisma.user.update.mockResolvedValue({});
+      mockMailService.sendPasswordResetEmail.mockRejectedValueOnce(
+        new Error('You can only send testing emails to your own email address'),
+      );
+
+      await expect(
+        authService.forgotPassword({ username: 'siam', email: 'other@bistech.com' }),
+      ).rejects.toThrow(ServiceUnavailableException);
+
+      expect(mockPrisma.user.update).toHaveBeenLastCalledWith({
+        where: { id: 'user-1' },
+        data: {
+          passwordResetTokenHash: null,
+          passwordResetExpiresAt: null,
+        },
       });
     });
 
