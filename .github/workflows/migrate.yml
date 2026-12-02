@@ -1,0 +1,87 @@
+name: Database Migrate
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Target Neon branch environment
+        required: true
+        type: choice
+        options:
+          - dev
+          - production
+
+concurrency:
+  group: prisma-migrate-${{ github.ref }}-${{ inputs.target || 'auto' }}
+  cancel-in-progress: false
+
+jobs:
+  migrate-dev:
+    name: Migrate Neon dev database
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/dev') ||
+      (github.event_name == 'workflow_dispatch' && inputs.target == 'dev')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate DEV_DATABASE_URL_UNPOOLED secret
+        env:
+          DB_URL: ${{ secrets.DEV_DATABASE_URL_UNPOOLED }}
+        run: |
+          if [ -z "$DB_URL" ]; then
+            echo "::error::Missing repository secret DEV_DATABASE_URL_UNPOOLED (use the direct, non-pooler Neon dev branch URL)."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Deploy Prisma migrations to Neon dev
+        run: npm run prisma:migrate:deploy
+        env:
+          DATABASE_URL_UNPOOLED: ${{ secrets.DEV_DATABASE_URL_UNPOOLED }}
+
+  migrate-prod:
+    name: Migrate Neon production database
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.target == 'production')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate PROD_DATABASE_URL_UNPOOLED secret
+        env:
+          DB_URL: ${{ secrets.PROD_DATABASE_URL_UNPOOLED }}
+        run: |
+          if [ -z "$DB_URL" ]; then
+            echo "::error::Missing repository secret PROD_DATABASE_URL_UNPOOLED (use the direct, non-pooler Neon production branch URL)."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Deploy Prisma migrations to Neon production
+        run: npm run prisma:migrate:deploy
+        env:
+          DATABASE_URL_UNPOOLED: ${{ secrets.PROD_DATABASE_URL_UNPOOLED }}

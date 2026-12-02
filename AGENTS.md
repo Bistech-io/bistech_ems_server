@@ -65,6 +65,13 @@ When a task depends on how the app behaves in production - an error users hit, a
 - Migrations are plain SQL, backward compatible, never run on app start.
 - Frontend: no tokens in browser storage; no `dangerouslySetInnerHTML` on user content; dark mode must pass axe contrast.
 
+### Database Schema & Prisma Migrations (Mandatory Day-to-Day Rules)
+- **Never run `prisma db push` against shared `dev` or `production` Neon branches.** Every schema change to `prisma/schema.prisma` must generate and commit a versioned SQL migration inside `prisma/migrations/`.
+- **Creating a migration:** With local `.env` pointed at the Neon **`dev`** branch (`DATABASE_URL_UNPOOLED`), run `npm run prisma:migrate -- --name <short_snake_case_description>` (`prisma migrate dev`), inspect the generated SQL in `prisma/migrations/<timestamp>_<name>/migration.sql`, and verify with `npx prisma migrate status`.
+- **Backward compatibility & immutability:** Write additive, backward-compatible SQL (nullable columns, new tables, `IF NOT EXISTS` indexes before later cleanup migrations). Never modify or delete a migration file that has already been merged into `dev` or `main`.
+- **Branch & DB separation:** Keep Neon `dev` (local `.env` + Vercel `dev`/Preview) isolated from Neon `production` (Vercel `main`/Production). Always run migrations using the direct unpooled `DATABASE_URL_UNPOOLED` connection string (not `-pooler`), as configured in `prisma.config.ts`.
+- **Automated deployment:** Merging/pushing to `dev` or `main` triggers `.github/workflows/migrate.yml`, which automatically runs `npm run prisma:migrate:deploy` against `DEV_DATABASE_URL_UNPOOLED` (`dev`) or `PROD_DATABASE_URL_UNPOOLED` (`main`). Wait for explicit human approval before running any manual migration command against `production`.
+
 ### Official UI & Brand Theme rules (`docs/ui/Bistech_brand_theme.md` & `docs/ui/mock/`)
 - **Mandatory reference**: Before creating or modifying any UI page, layout, or component, read and strictly follow `docs/ui/Bistech_brand_theme.md` and inspect the HTML mockups in `docs/ui/mock/` (`overview-dashboard.html`, `attendance_dashboard.html`, etc.) as visual and structural inspiration.
 - **Official Color Palette**: Use the BisTech Deep Dark Mode palette (`--color-bg: #0B0F0E`, `--color-bg-secondary: #131A17`) paired with Sea Green brand accents (`--color-primary: #2E8B57`, `--color-primary-light: #4CAF7D`, `--color-primary-dark: #1F5C3A`). Never use arbitrary off-brand primary colors.
@@ -191,6 +198,7 @@ Agent: agent-1
 - [ ] I asked and received approval before starting (section 2)
 - [ ] Ticket is claimed only by me; no overlapping branch or file conflict (section 3)
 - [ ] All FTL.md checklist items and acceptance criteria for the ticket are met
+- [ ] Any `prisma/schema.prisma` change has a committed SQL migration in `prisma/migrations/` generated via `npm run prisma:migrate` (never `db push` only)
 - [ ] Listed tests (T-xx) exist and pass locally; full CI green
 - [ ] No secrets, personal data or debug output committed
 - [ ] Every handler has `@RequirePermission()` or `@Public()`; org id from session only
