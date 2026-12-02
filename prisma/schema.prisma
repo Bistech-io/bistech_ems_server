@@ -329,6 +329,7 @@ model OtpChallenge {
   user User @relation(fields: [organizationId, userId], references: [organizationId, id])
 
   @@index([expiresAt])
+  @@index([organizationId, userId, purpose, consumedAt])
   @@map("otp_challenges")
 }
 

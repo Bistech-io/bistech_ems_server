@@ -200,6 +200,12 @@ export class AuthController {
   }
 
   @Post('verify-otp')
+  @UseGuards(AuthRateLimitGuard)
+  @AuthRateLimit({
+    keyPrefix: 'verify-otp',
+    maxRequests: 10,
+    windowMs: 15 * 60 * 1000,
+  })
   @HttpCode(HttpStatus.OK)
   async verifyOtp(
     @Body() body: unknown,

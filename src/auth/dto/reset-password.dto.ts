@@ -16,6 +16,12 @@ export type ForgotPasswordDto = z.infer<typeof forgotPasswordSchema>;
 
 export const verifyOtpSchema = z
   .object({
+    username: z
+      .string()
+      .trim()
+      .min(1, 'Username is required')
+      .max(64, 'Username must be 64 characters or fewer')
+      .optional(),
     email: z.string().trim().email('Valid email is required').max(254),
     otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be exactly 6 digits'),
     organizationSlug: z.string().trim().toLowerCase().optional(),

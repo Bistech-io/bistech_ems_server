@@ -59,6 +59,7 @@ describe('AuthService', () => {
         (rawToken: string) => `https://ems.example.com/reset-password?token=${rawToken}`,
       ),
       sendPasswordResetEmail: vi.fn().mockResolvedValue(undefined),
+      sendPasswordResetOtpEmail: vi.fn().mockResolvedValue(undefined),
     };
 
     authService = new AuthService(
@@ -279,11 +280,11 @@ describe('AuthService', () => {
           }),
         }),
       );
-      expect(mockPrisma.user.update).not.toHaveBeenCalled();
-      expect(mockMailService.sendPasswordResetEmail).not.toHaveBeenCalled();
+      expect(mockPrisma.otpChallenge.create).not.toHaveBeenCalled();
+      expect(mockMailService.sendPasswordResetOtpEmail).not.toHaveBeenCalled();
     });
 
-    it('stores SHA-256 token hash with 15-min expiry and sends reset link email when username and email match', async () => {
+    it('stores HMAC-SHA256 6-digit OTP hash with 5-min expiry and sends OTP email when username and email match', async () => {
       mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
       mockPrisma.user.findUnique.mockResolvedValue({
         id: 'user-1',
@@ -292,41 +293,59 @@ describe('AuthService', () => {
         email: 'user@bistech.com',
         displayName: 'Test User',
         accountStatus: 'active',
-        passwordResetExpiresAt: null,
       });
-      mockPrisma.user.update.mockResolvedValue({});
+      mockPrisma.otpChallenge.findFirst.mockResolvedValue(null);
+      mockPrisma.otpChallenge.count.mockResolvedValue(0);
+      mockPrisma.otpChallenge.updateMany.mockResolvedValue({ count: 0 });
+      mockPrisma.otpChallenge.create.mockResolvedValue({ id: 'otp-1' });
 
       const beforeMs = Date.now();
       const result = await authService.forgotPassword({
         username: 'Siam',
         email: 'USER@bistech.com',
       });
-      expect(result.message).toContain('Password reset link has been sent');
+      expect(result.message).toContain('6-digit verification code has been sent');
 
-      expect(mockMailService.buildPasswordResetUrl).toHaveBeenCalledWith(expect.stringMatching(/^[a-f0-9]{64}$/));
-      const rawToken = mockMailService.buildPasswordResetUrl.mock.calls[0][0] as string;
-      const expectedHash = crypto.createHash('sha256').update(rawToken).digest('hex');
-
-      expect(mockPrisma.user.update).toHaveBeenCalledWith({
-        where: { id: 'user-1' },
-        data: expect.objectContaining({
-          passwordResetTokenHash: expectedHash,
-          passwordResetExpiresAt: expect.any(Date),
-        }),
-      });
-
-      const storedExpiry = mockPrisma.user.update.mock.calls[0][0].data.passwordResetExpiresAt as Date;
-      expect(storedExpiry.getTime()).toBeGreaterThanOrEqual(beforeMs + 14 * 60 * 1000);
-      expect(storedExpiry.getTime()).toBeLessThanOrEqual(Date.now() + 16 * 60 * 1000);
-
-      expect(mockMailService.sendPasswordResetEmail).toHaveBeenCalledWith({
+      expect(mockMailService.sendPasswordResetOtpEmail).toHaveBeenCalledWith({
         to: 'user@bistech.com',
         recipientName: 'Test User',
-        resetUrl: `https://ems.example.com/reset-password?token=${rawToken}`,
+        otp: expect.stringMatching(/^\d{6}$/),
+        expiresInMinutes: 5,
       });
+
+      const sentOtp = mockMailService.sendPasswordResetOtpEmail.mock.calls[0][0].otp as string;
+      const expectedHash = crypto
+        .createHmac('sha256', AUTH_CONSTANTS.JWT_SECRET)
+        .update(sentOtp)
+        .digest('hex');
+
+      expect(mockPrisma.otpChallenge.updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          userId: 'user-1',
+          purpose: 'password_reset',
+          consumedAt: null,
+        },
+        data: { consumedAt: expect.any(Date) },
+      });
+
+      expect(mockPrisma.otpChallenge.create).toHaveBeenCalledWith({
+        data: {
+          organizationId: 'org-1',
+          userId: 'user-1',
+          purpose: 'password_reset',
+          codeHash: expectedHash,
+          hmacKeyId: 'default',
+          expiresAt: expect.any(Date),
+        },
+      });
+
+      const storedExpiry = mockPrisma.otpChallenge.create.mock.calls[0][0].data.expiresAt as Date;
+      expect(storedExpiry.getTime()).toBeGreaterThanOrEqual(beforeMs + 4 * 60 * 1000);
+      expect(storedExpiry.getTime()).toBeLessThanOrEqual(Date.now() + 6 * 60 * 1000);
     });
 
-    it('clears token fields and throws ServiceUnavailableException when email delivery fails', async () => {
+    it('consumes OTP challenge and throws ServiceUnavailableException when email delivery fails', async () => {
       mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
       mockPrisma.user.findUnique.mockResolvedValue({
         id: 'user-1',
@@ -335,10 +354,12 @@ describe('AuthService', () => {
         email: 'other@bistech.com',
         displayName: 'Test User',
         accountStatus: 'active',
-        passwordResetExpiresAt: null,
       });
-      mockPrisma.user.update.mockResolvedValue({});
-      mockMailService.sendPasswordResetEmail.mockRejectedValueOnce(
+      mockPrisma.otpChallenge.findFirst.mockResolvedValue(null);
+      mockPrisma.otpChallenge.count.mockResolvedValue(0);
+      mockPrisma.otpChallenge.updateMany.mockResolvedValue({ count: 0 });
+      mockPrisma.otpChallenge.create.mockResolvedValue({ id: 'otp-fail-1' });
+      mockMailService.sendPasswordResetOtpEmail.mockRejectedValueOnce(
         new Error('You can only send testing emails to your own email address'),
       );
 
@@ -346,16 +367,13 @@ describe('AuthService', () => {
         authService.forgotPassword({ username: 'siam', email: 'other@bistech.com' }),
       ).rejects.toThrow(ServiceUnavailableException);
 
-      expect(mockPrisma.user.update).toHaveBeenLastCalledWith({
-        where: { id: 'user-1' },
-        data: {
-          passwordResetTokenHash: null,
-          passwordResetExpiresAt: null,
-        },
+      expect(mockPrisma.otpChallenge.update).toHaveBeenLastCalledWith({
+        where: { id: 'otp-fail-1' },
+        data: { consumedAt: expect.any(Date) },
       });
     });
 
-    it('respects 60s cooldown and does not re-issue token or email immediately', async () => {
+    it('respects 60s cooldown and does not re-issue OTP or email immediately', async () => {
       mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
       mockPrisma.user.findUnique.mockResolvedValue({
         id: 'user-1',
@@ -363,16 +381,16 @@ describe('AuthService', () => {
         username: 'siam',
         email: 'user@bistech.com',
         accountStatus: 'active',
-        passwordResetExpiresAt: new Date(Date.now() + AUTH_CONSTANTS.RESET_TOKEN_TTL_MS - 10_000),
       });
+      mockPrisma.otpChallenge.findFirst.mockResolvedValue({ id: 'recent-otp-1' });
 
       const result = await authService.forgotPassword({
         username: 'siam',
         email: 'user@bistech.com',
       });
-      expect(result.message).toContain('Password reset link has been sent');
-      expect(mockPrisma.user.update).not.toHaveBeenCalled();
-      expect(mockMailService.sendPasswordResetEmail).not.toHaveBeenCalled();
+      expect(result.message).toContain('6-digit verification code has been sent');
+      expect(mockPrisma.otpChallenge.create).not.toHaveBeenCalled();
+      expect(mockMailService.sendPasswordResetOtpEmail).not.toHaveBeenCalled();
     });
   });
 
@@ -392,6 +410,7 @@ describe('AuthService', () => {
         id: 'user-1',
         organizationId: 'org-1',
         email: 'user@bistech.com',
+        accountStatus: 'active',
       });
 
       const actualHash = crypto
@@ -417,12 +436,14 @@ describe('AuthService', () => {
       });
     });
 
-    it('consumes OTP challenge and returns reset token on correct OTP', async () => {
+    it('consumes OTP challenge and returns reset token on correct OTP (including username lookup)', async () => {
       mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
-      mockPrisma.user.findFirst = vi.fn().mockResolvedValue({
+      mockPrisma.user.findUnique.mockResolvedValue({
         id: 'user-1',
         organizationId: 'org-1',
+        username: 'siam',
         email: 'user@bistech.com',
+        accountStatus: 'active',
       });
 
       const correctOtp = '123456';
@@ -442,12 +463,21 @@ describe('AuthService', () => {
       mockPrisma.authToken.create.mockResolvedValue({});
 
       const result = await authService.verifyOtp({
-        email: 'user@bistech.com',
+        username: 'Siam',
+        email: 'USER@bistech.com',
         otp: correctOtp,
       });
 
       expect(result.resetToken).toBeDefined();
       expect(typeof result.resetToken).toBe('string');
+      expect(mockPrisma.user.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_username: {
+            organizationId: 'org-1',
+            username: 'siam',
+          },
+        },
+      });
       expect(mockPrisma.otpChallenge.update).toHaveBeenCalledWith({
         where: { id: 'challenge-1' },
         data: { consumedAt: expect.any(Date) },

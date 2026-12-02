@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
-import * as crypto from 'crypto';
 import * as argon2 from 'argon2';
 import cookieParser from 'cookie-parser';
 import { AuthController } from './auth.controller.js';
@@ -32,9 +31,32 @@ describe('AuthController Forgot & Reset Password HTTP routes', () => {
   };
   let sendMailSpy: ReturnType<typeof vi.fn>;
   let revokedSessionsCount: number;
+  let otpChallenges: Array<{
+    id: string;
+    organizationId: string;
+    userId: string;
+    purpose: string;
+    codeHash: string;
+    attempts: number;
+    maxAttempts: number;
+    expiresAt: Date;
+    consumedAt: Date | null;
+    createdAt: Date;
+  }>;
+  let authTokens: Array<{
+    id: string;
+    organizationId: string;
+    userId: string;
+    purpose: string;
+    tokenHash: string;
+    expiresAt: Date;
+    usedAt: Date | null;
+  }>;
 
   beforeEach(async () => {
     revokedSessionsCount = 0;
+    otpChallenges = [];
+    authTokens = [];
     storedUser = {
       id: 'user-1',
       organizationId: 'org-1',
@@ -69,6 +91,9 @@ describe('AuthController Forgot & Reset Password HTTP routes', () => {
           return null;
         }),
         findUnique: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+          if (where.id && where.id === storedUser.id) {
+            return storedUser;
+          }
           const orgUsername = where.organizationId_username as
             | { organizationId: string; username: string }
             | undefined;
@@ -86,19 +111,87 @@ describe('AuthController Forgot & Reset Password HTTP routes', () => {
           return storedUser;
         }),
       },
+      otpChallenge: {
+        findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+          const createdAfter = (where.createdAt as { gte?: Date } | undefined)?.gte;
+          const matches = otpChallenges.filter((c) => {
+            if (where.userId && c.userId !== where.userId) return false;
+            if (where.purpose && c.purpose !== where.purpose) return false;
+            if (where.consumedAt === null && c.consumedAt !== null) return false;
+            if (createdAfter && c.createdAt < createdAfter) return false;
+            return true;
+          });
+          return matches[matches.length - 1] ?? null;
+        }),
+        count: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+          const createdAfter = (where.createdAt as { gte?: Date } | undefined)?.gte;
+          return otpChallenges.filter((c) => {
+            if (where.userId && c.userId !== where.userId) return false;
+            if (where.purpose && c.purpose !== where.purpose) return false;
+            if (createdAfter && c.createdAt < createdAfter) return false;
+            return true;
+          }).length;
+        }),
+        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          const record = {
+            id: `otp-${otpChallenges.length + 1}`,
+            organizationId: data.organizationId as string,
+            userId: data.userId as string,
+            purpose: data.purpose as string,
+            codeHash: data.codeHash as string,
+            attempts: 0,
+            maxAttempts: 5,
+            expiresAt: data.expiresAt as Date,
+            consumedAt: null,
+            createdAt: new Date(),
+          };
+          otpChallenges.push(record);
+          return record;
+        }),
+        update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+          const challenge = otpChallenges.find((c) => c.id === where.id);
+          if (challenge) {
+            Object.assign(challenge, data);
+          }
+          return challenge ?? null;
+        }),
+        updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+          let count = 0;
+          for (const c of otpChallenges) {
+            if (where.userId && c.userId !== where.userId) continue;
+            if (where.consumedAt === null && c.consumedAt !== null) continue;
+            Object.assign(c, data);
+            count += 1;
+          }
+          return { count };
+        }),
+      },
       authToken: {
         findUnique: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
-          const orgUsername = where.organizationId_username as
-            | { organizationId: string; username: string }
-            | undefined;
-          if (
-            orgUsername &&
-            orgUsername.organizationId === storedUser.organizationId &&
-            orgUsername.username === storedUser.username
-          ) {
-            return storedUser;
+          if (where.tokenHash) {
+            return authTokens.find((t) => t.tokenHash === where.tokenHash) ?? null;
           }
           return null;
+        }),
+        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          const tokenRecord = {
+            id: `token-${authTokens.length + 1}`,
+            organizationId: data.organizationId as string,
+            userId: data.userId as string,
+            purpose: data.purpose as string,
+            tokenHash: data.tokenHash as string,
+            expiresAt: data.expiresAt as Date,
+            usedAt: null,
+          };
+          authTokens.push(tokenRecord);
+          return tokenRecord;
+        }),
+        update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+          const tokenRecord = authTokens.find((t) => t.id === where.id);
+          if (tokenRecord) {
+            Object.assign(tokenRecord, data);
+          }
+          return tokenRecord ?? null;
         }),
       },
       userSession: {
@@ -114,6 +207,7 @@ describe('AuthController Forgot & Reset Password HTTP routes', () => {
       buildPasswordResetUrl: (rawToken: string) =>
         `https://ems.example.com/reset-password?token=${rawToken}`,
       sendPasswordResetEmail: sendMailSpy,
+      sendPasswordResetOtpEmail: sendMailSpy,
     } as unknown as MailService;
 
     const moduleRef = await Test.createTestingModule({
@@ -138,7 +232,7 @@ describe('AuthController Forgot & Reset Password HTTP routes', () => {
     await app.close();
   });
 
-  it('completes forgot-password -> reset-password lifecycle with 200 OK, validates username/email match, clears token, revokes sessions, and rate-limits abuse', async () => {
+  it('completes forgot-password -> verify-otp -> reset-password lifecycle with 200 OK, validates username/email match, enforces 5m OTP, clears token, revokes sessions, and rate-limits abuse', async () => {
     // 1. Unknown username returns 400 VALIDATION_ERROR
     const unknownRes = await request(app.getHttpServer())
       .post('/api/v1/auth/forgot-password')
@@ -158,7 +252,8 @@ describe('AuthController Forgot & Reset Password HTTP routes', () => {
     expect(wrongEmailRes.body.error.details[0].field).toBe('email');
     expect(sendMailSpy).not.toHaveBeenCalled();
 
-    // 3. Matching username & email triggers reset link email and stores hashed token
+    // 3. Matching username & email dispatches 6-digit OTP email valid for 5 minutes
+    const beforeMs = Date.now();
     const knownRes = await request(app.getHttpServer())
       .post('/api/v1/auth/forgot-password')
       .set('x-forwarded-for', '198.51.100.11')
@@ -167,37 +262,63 @@ describe('AuthController Forgot & Reset Password HTTP routes', () => {
     expect(knownRes.body.success).toBe(true);
     expect(sendMailSpy).toHaveBeenCalledTimes(1);
 
-    const resetUrl: string = sendMailSpy.mock.calls[0][0].resetUrl;
-    const rawToken = new URL(resetUrl).searchParams.get('token')!;
-    expect(rawToken).toMatch(/^[a-f0-9]{64}$/);
-    expect(storedUser.passwordResetTokenHash).toBe(
-      crypto.createHash('sha256').update(rawToken).digest('hex'),
-    );
+    const otpCall = sendMailSpy.mock.calls[0][0] as {
+      to: string;
+      otp: string;
+      expiresInMinutes: number;
+    };
+    expect(otpCall.to).toBe('siam@bistech.io');
+    expect(otpCall.otp).toMatch(/^\d{6}$/);
+    expect(otpCall.expiresInMinutes).toBe(5);
+    expect(otpChallenges).toHaveLength(1);
+    expect(otpChallenges[0].expiresAt.getTime()).toBeGreaterThanOrEqual(beforeMs + 4 * 60 * 1000);
+    expect(otpChallenges[0].expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 6 * 60 * 1000);
 
-    // 4. Rejects weak password on reset-password with 400 VALIDATION_ERROR
+    // 4. Rejects wrong 6-digit OTP with 422 OTP_INVALID
+    const wrongOtp = otpCall.otp === '000000' ? '111111' : '000000';
+    const wrongOtpRes = await request(app.getHttpServer())
+      .post('/api/v1/auth/verify-otp')
+      .set('x-forwarded-for', '198.51.100.11')
+      .send({ username: 'siam', email: 'siam@bistech.io', otp: wrongOtp })
+      .expect(422);
+    expect(wrongOtpRes.body.error.code).toBe('OTP_INVALID');
+    expect(otpChallenges[0].attempts).toBe(1);
+
+    // 5. Accepts valid 6-digit OTP -> consumes challenge and returns resetToken + cookie
+    const verifyRes = await request(app.getHttpServer())
+      .post('/api/v1/auth/verify-otp')
+      .set('x-forwarded-for', '198.51.100.11')
+      .send({ username: 'siam', email: 'siam@bistech.io', otp: otpCall.otp })
+      .expect(200);
+    expect(verifyRes.body.success).toBe(true);
+    const resetToken: string = verifyRes.body.data.resetToken;
+    expect(resetToken).toMatch(/^[a-f0-9]{64}$/);
+    expect(otpChallenges[0].consumedAt).not.toBeNull();
+    expect(authTokens).toHaveLength(1);
+
+    // 6. Rejects weak password on reset-password with 400 VALIDATION_ERROR
     await request(app.getHttpServer())
       .post('/api/v1/auth/reset-password')
-      .send({ token: rawToken, newPassword: 'weak' })
+      .send({ token: resetToken, newPassword: 'weak' })
       .expect(400);
 
-    // 5. Rejects wrong token with 401
+    // 7. Rejects wrong token with 401
     await request(app.getHttpServer())
       .post('/api/v1/auth/reset-password')
       .send({ token: 'wrong-token', newPassword: 'StrongPassword#2026' })
       .expect(401);
 
-    // 6. Resets password cleanly, clears token, revokes sessions
+    // 8. Resets password cleanly, consumes AuthToken, revokes sessions
     const resetRes = await request(app.getHttpServer())
       .post('/api/v1/auth/reset-password')
-      .send({ token: rawToken, newPassword: 'StrongPassword#2026' })
+      .send({ token: resetToken, newPassword: 'StrongPassword#2026' })
       .expect(200);
     expect(resetRes.body.success).toBe(true);
-    expect(storedUser.passwordResetTokenHash).toBeNull();
-    expect(storedUser.passwordResetExpiresAt).toBeNull();
+    expect(authTokens[0].usedAt).not.toBeNull();
     expect(await argon2.verify(storedUser.passwordHash, 'StrongPassword#2026')).toBe(true);
     expect(revokedSessionsCount).toBe(1);
 
-    // 7. Rate limits >5 forgot-password requests from same IP with 429 RATE_LIMITED
+    // 9. Rate limits >5 forgot-password requests from same IP with 429 RATE_LIMITED
     for (let i = 0; i < 5; i++) {
       await request(app.getHttpServer())
         .post('/api/v1/auth/forgot-password')

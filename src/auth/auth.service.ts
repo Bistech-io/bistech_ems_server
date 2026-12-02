@@ -496,50 +496,83 @@ export class AuthService {
       });
     }
 
-    const successMessage = 'Password reset link has been sent to your email address.';
+    const successMessage = 'A 6-digit verification code has been sent to your email address.';
 
     // Prevent rapid repeated emails within cooldown (60s)
-    if (
-      user.passwordResetExpiresAt &&
-      user.passwordResetExpiresAt.getTime() >
-        Date.now() + AUTH_CONSTANTS.RESET_TOKEN_TTL_MS - AUTH_CONSTANTS.OTP_COOLDOWN_MS
-    ) {
+    const recentChallenge = await this.prisma.otpChallenge.findFirst({
+      where: {
+        organizationId: org.id,
+        userId: user.id,
+        purpose: 'password_reset',
+        consumedAt: null,
+        createdAt: { gte: new Date(Date.now() - AUTH_CONSTANTS.OTP_COOLDOWN_MS) },
+      },
+    });
+    if (recentChallenge) {
       return { message: successMessage };
     }
 
-    // Generate 32-byte random reset token and store only its SHA-256 hash (15-min TTL)
-    const rawToken = crypto.randomBytes(32).toString('hex');
-    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
-    const expiresAt = new Date(Date.now() + AUTH_CONSTANTS.RESET_TOKEN_TTL_MS);
+    // Check hourly cap (max 5 per hour per user)
+    const hourlyCount = await this.prisma.otpChallenge.count({
+      where: {
+        organizationId: org.id,
+        userId: user.id,
+        purpose: 'password_reset',
+        createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
+      },
+    });
+    if (hourlyCount >= 5) {
+      return { message: successMessage };
+    }
 
-    await this.prisma.user.update({
-      where: { id: user.id },
+    // Invalidate any prior unconsumed OTPs for this user
+    await this.prisma.otpChallenge.updateMany({
+      where: {
+        organizationId: org.id,
+        userId: user.id,
+        purpose: 'password_reset',
+        consumedAt: null,
+      },
+      data: { consumedAt: new Date() },
+    });
+
+    // Generate cryptographically secure 6-digit OTP valid for 5 minutes
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
+    const codeHash = crypto
+      .createHmac('sha256', AUTH_CONSTANTS.JWT_SECRET)
+      .update(otpCode)
+      .digest('hex');
+
+    const createdChallenge = await this.prisma.otpChallenge.create({
       data: {
-        passwordResetTokenHash: tokenHash,
-        passwordResetExpiresAt: expiresAt,
+        organizationId: org.id,
+        userId: user.id,
+        purpose: 'password_reset',
+        codeHash,
+        hmacKeyId: 'default',
+        expiresAt: new Date(Date.now() + AUTH_CONSTANTS.OTP_TTL_MS),
       },
     });
 
-    const resetUrl = this.mailService.buildPasswordResetUrl(rawToken);
     try {
-      await this.mailService.sendPasswordResetEmail({
+      await this.mailService.sendPasswordResetOtpEmail({
         to: user.email,
         recipientName: user.displayName,
-        resetUrl,
+        otp: otpCode,
+        expiresInMinutes: Math.round(AUTH_CONSTANTS.OTP_TTL_MS / 60_000),
       });
     } catch (err) {
-      await this.prisma.user.update({
-        where: { id: user.id },
-        data: {
-          passwordResetTokenHash: null,
-          passwordResetExpiresAt: null,
-        },
-      });
+      if (createdChallenge?.id) {
+        await this.prisma.otpChallenge.update({
+          where: { id: createdChallenge.id },
+          data: { consumedAt: new Date() },
+        });
+      }
       const detail = err instanceof Error ? err.message : 'Email provider rejected the request';
-      console.error('[Auth] Failed to dispatch password reset email:', err);
+      console.error('[Auth] Failed to dispatch password reset OTP email:', err);
       throw new ServiceUnavailableException({
         code: 'SERVICE_UNAVAILABLE',
-        message: `Unable to send password reset email: ${detail}`,
+        message: `Unable to send verification code: ${detail}`,
       });
     }
 
@@ -558,21 +591,34 @@ export class AuthService {
     if (!org) {
       throw new UnprocessableEntityException({
         code: 'OTP_INVALID',
-        message: 'Invalid or expired OTP code',
+        message: 'Invalid or expired 6-digit verification code',
       });
     }
 
-    const user = await this.prisma.user.findFirst({
-      where: {
-        organizationId: org.id,
-        email,
-      },
-    });
+    const user = dto.username?.trim()
+      ? await this.prisma.user.findUnique({
+          where: {
+            organizationId_username: {
+              organizationId: org.id,
+              username: dto.username.trim().toLowerCase(),
+            },
+          },
+        })
+      : await this.prisma.user.findFirst({
+          where: {
+            organizationId: org.id,
+            email,
+          },
+        });
 
-    if (!user) {
+    if (
+      !user ||
+      user.email.trim().toLowerCase() !== email ||
+      (user.accountStatus !== 'active' && user.accountStatus !== 'invited')
+    ) {
       throw new UnprocessableEntityException({
         code: 'OTP_INVALID',
-        message: 'Invalid or expired OTP code',
+        message: 'Invalid or expired 6-digit verification code',
       });
     }
 
@@ -587,16 +633,22 @@ export class AuthService {
     });
 
     if (!challenge || challenge.expiresAt < new Date()) {
+      if (challenge && challenge.expiresAt < new Date()) {
+        await this.prisma.otpChallenge.update({
+          where: { id: challenge.id },
+          data: { consumedAt: new Date() },
+        });
+      }
       throw new UnprocessableEntityException({
         code: 'OTP_INVALID',
-        message: 'Invalid or expired OTP code',
+        message: 'Verification code has expired. Please request a new 6-digit code.',
       });
     }
 
     if (challenge.attempts >= challenge.maxAttempts) {
       throw new UnprocessableEntityException({
         code: 'OTP_INVALID',
-        message: 'Invalid or expired OTP code',
+        message: 'Too many invalid attempts. Please request a new 6-digit code.',
       });
     }
 
@@ -621,9 +673,13 @@ export class AuthService {
         },
       });
 
+      const remaining = Math.max(0, challenge.maxAttempts - nextAttempts);
       throw new UnprocessableEntityException({
         code: 'OTP_INVALID',
-        message: 'Invalid or expired OTP code',
+        message:
+          remaining > 0
+            ? `Invalid 6-digit verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+            : 'Too many invalid attempts. Please request a new 6-digit code.',
       });
     }
 
