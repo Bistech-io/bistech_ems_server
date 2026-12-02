@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const DIGITS_ONLY_RE = /^\d+$/;
+const DIGITS_ONLY_RE = /^\+?\d+$/;
 const emptyToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
 
 export const updateEmployeeProfileSchema = z
