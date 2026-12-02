@@ -531,6 +531,12 @@ export class UsersService {
         }
       }
 
+      await tx.rolePermission.deleteMany({
+        where: {
+          roleId: existing.id,
+        },
+      });
+
       await tx.role.delete({
         where: { id: existing.id },
       });

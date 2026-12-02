@@ -401,7 +401,8 @@ describe('UsersService', () => {
     ).rejects.toThrow(ForbiddenException);
   });
 
-  it('detaches custom role users safely on delete and preserves baseline employee role', async () => {
+  it('detaches custom role users and deletes role permissions safely on delete while preserving baseline employee role', async () => {
+    const deleteRolePermissions = vi.fn().mockResolvedValue({ count: 32 });
     const deleteUserRoles = vi.fn().mockResolvedValue({ count: 1 });
     const createUserRole = vi.fn().mockResolvedValue({});
     const deleteRole = vi.fn().mockResolvedValue({});
@@ -417,6 +418,9 @@ describe('UsersService', () => {
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          rolePermission: {
+            deleteMany: deleteRolePermissions,
+          },
           userRole: {
             findMany: vi.fn().mockResolvedValue([{ userId: TARGET_USER_ID }]),
             deleteMany: deleteUserRoles,
@@ -439,6 +443,9 @@ describe('UsersService', () => {
       id: 'role-custom',
       name: 'temp_reviewer',
       detachedUsersCount: 1,
+    });
+    expect(deleteRolePermissions).toHaveBeenCalledWith({
+      where: { roleId: 'role-custom' },
     });
     expect(createUserRole).toHaveBeenCalledWith({
       data: {

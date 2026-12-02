@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createSubTaskSchema } from './sub-task.dto.js';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -13,16 +14,25 @@ export const createTaskSchema = z
       .optional(),
     assignmentType: z.enum(['self', 'individual', 'team']),
     assigneeId: z.string().uuid('assigneeId must be a valid UUID').optional(),
+    assigneeIds: z
+      .array(z.string().uuid('Each assigneeId must be a valid UUID'))
+      .min(1, 'At least one assignee is required')
+      .max(50, 'At most 50 assignees are allowed')
+      .optional(),
     teamId: z.string().uuid('teamId must be a valid UUID').optional(),
     requiresReview: z.boolean().optional(),
+    subTasks: z
+      .array(createSubTaskSchema)
+      .max(50, 'At most 50 sub-tasks are allowed')
+      .optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
     if (data.assignmentType === 'self') {
-      if (data.assigneeId !== undefined) {
+      if (data.assigneeId !== undefined || data.assigneeIds !== undefined) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['assigneeId'],
+          path: [data.assigneeIds !== undefined ? 'assigneeIds' : 'assigneeId'],
           message: 'assigneeId must not be set for self tasks',
         });
       }
@@ -34,11 +44,14 @@ export const createTaskSchema = z
         });
       }
     } else if (data.assignmentType === 'individual') {
-      if (!data.assigneeId) {
+      const hasAnyAssignee =
+        Boolean(data.assigneeId) ||
+        (Array.isArray(data.assigneeIds) && data.assigneeIds.length > 0);
+      if (!hasAnyAssignee) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['assigneeId'],
-          message: 'assigneeId is required for individual tasks',
+          path: ['assigneeIds'],
+          message: 'At least one assignee is required for individual tasks',
         });
       }
       if (data.teamId !== undefined) {
@@ -56,22 +69,25 @@ export const createTaskSchema = z
           message: 'teamId is required for team tasks',
         });
       }
-      if (data.assigneeId !== undefined) {
+      if (data.assigneeId !== undefined || data.assigneeIds !== undefined) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['assigneeId'],
+          path: [data.assigneeIds !== undefined ? 'assigneeIds' : 'assigneeId'],
           message: 'assigneeId must not be set for team tasks',
         });
       }
     }
 
     if (data.dueDate) {
-      const todayIso = new Date().toISOString().slice(0, 10);
+      // Allow a 1-day UTC buffer so "today" in negative UTC offsets never fails midnight checks.
+      const minDate = new Date();
+      minDate.setUTCDate(minDate.getUTCDate() - 1);
+      const minIso = minDate.toISOString().slice(0, 10);
       const maxDate = new Date();
       maxDate.setUTCFullYear(maxDate.getUTCFullYear() + 2);
       const maxIso = maxDate.toISOString().slice(0, 10);
 
-      if (data.dueDate < todayIso) {
+      if (data.dueDate < minIso) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['dueDate'],
@@ -89,6 +105,15 @@ export const createTaskSchema = z
 
 export type CreateTaskDto = z.infer<typeof createTaskSchema>;
 
+export const taskOlderThanRangeSchema = z.enum(['1w', '2w', '1m', '2m']);
+export type TaskOlderThanRange = z.infer<typeof taskOlderThanRangeSchema>;
+
+const createdRangeFields = {
+  olderThan: taskOlderThanRangeSchema.optional(),
+  createdFrom: z.string().regex(ISO_DATE_RE, 'createdFrom must be YYYY-MM-DD').optional(),
+  createdTo: z.string().regex(ISO_DATE_RE, 'createdTo must be YYYY-MM-DD').optional(),
+};
+
 export const listTasksQuerySchema = z
   .object({
     status: z.enum(['active', 'cancelled']).optional(),
@@ -100,6 +125,8 @@ export const listTasksQuerySchema = z
     dueFrom: z.string().regex(ISO_DATE_RE, 'dueFrom must be YYYY-MM-DD').optional(),
     dueTo: z.string().regex(ISO_DATE_RE, 'dueTo must be YYYY-MM-DD').optional(),
     overdue: z.enum(['true', 'false']).optional(),
+    ageBucket: z.enum(['recent', 'older', 'all']).optional(),
+    ...createdRangeFields,
     sort: z.enum(['dueDate', 'priority', 'createdAt']).default('createdAt'),
     order: z.enum(['asc', 'desc']).default('desc'),
     page: z.coerce.number().int().min(1).default(1),
@@ -108,9 +135,24 @@ export const listTasksQuerySchema = z
   .refine((d) => !(d.dueFrom && d.dueTo && d.dueFrom > d.dueTo), {
     message: 'dueFrom must be on or before dueTo',
     path: ['dueFrom'],
+  })
+  .refine((d) => !(d.createdFrom && d.createdTo && d.createdFrom > d.createdTo), {
+    message: 'createdFrom must be on or before createdTo',
+    path: ['createdFrom'],
   });
 
 export type ListTasksQueryDto = z.infer<typeof listTasksQuerySchema>;
+
+export const deleteOldTasksQuerySchema = z
+  .object({
+    ...createdRangeFields,
+  })
+  .refine((d) => !(d.createdFrom && d.createdTo && d.createdFrom > d.createdTo), {
+    message: 'createdFrom must be on or before createdTo',
+    path: ['createdFrom'],
+  });
+
+export type DeleteOldTasksQueryDto = z.infer<typeof deleteOldTasksQuerySchema>;
 
 export const updateTaskSchema = z
   .object({
@@ -135,3 +177,11 @@ export const cancelTaskSchema = z
   .strict();
 
 export type CancelTaskDto = z.infer<typeof cancelTaskSchema>;
+
+export const assignTaskSchema = z
+  .object({
+    assigneeId: z.string().uuid('assigneeId must be a valid UUID'),
+  })
+  .strict();
+
+export type AssignTaskDto = z.infer<typeof assignTaskSchema>;

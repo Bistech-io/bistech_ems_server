@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   HttpCode,
@@ -17,8 +18,10 @@ import type { Request } from 'express';
 import { z } from 'zod';
 import { AuthGuard } from '../auth/auth.guard.js';
 import {
+  assignTaskSchema,
   cancelTaskSchema,
   createTaskSchema,
+  deleteOldTasksQuerySchema,
   listTasksQuerySchema,
   updateTaskSchema,
 } from './dto/task.dto.js';
@@ -68,7 +71,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -96,7 +99,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -123,7 +126,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -153,7 +156,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -180,7 +183,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -191,6 +194,18 @@ export class TasksController {
     return {
       success: true,
       message: 'Team task board retrieved',
+      data,
+      meta: null,
+    };
+  }
+
+  @Get('assignees')
+  async listAssignees(@Req() req: Request) {
+    const data = await this.tasksService.listAssigneeOptions(req.user!);
+
+    return {
+      success: true,
+      message: 'Task assignees retrieved',
       data,
       meta: null,
     };
@@ -238,7 +253,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -280,7 +295,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -300,8 +315,64 @@ export class TasksController {
     };
   }
 
-  @Patch(':taskId/assignments/:id/status')
-  async updateNestedAssignmentStatus(
+  @Delete('old')
+  @HttpCode(HttpStatus.OK)
+  async deleteOldTasks(
+    @Req() req: Request,
+    @Query() rawQuery: Record<string, unknown>,
+    @Body() body?: Record<string, unknown>,
+  ) {
+    const rawFilter = {
+      ...(body && typeof body === 'object' ? body : {}),
+      ...rawQuery,
+    };
+    const parseResult = deleteOldTasksQuerySchema.safeParse(rawFilter);
+    if (!parseResult.success) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        details: parseResult.error.issues.map((issue) => ({
+          field: issue.path.join('.') || 'body',
+          message: issue.message,
+        })),
+      });
+    }
+
+    const data = await this.tasksService.deleteOldTasks(req.user!, parseResult.data);
+
+    return {
+      success: true,
+      message: 'Old tasks deleted successfully',
+      data,
+      meta: null,
+    };
+  }
+
+  @Delete(':id')
+  @HttpCode(HttpStatus.OK)
+  async deleteTask(@Param('id') id: string, @Req() req: Request) {
+    const idCheck = uuidParamSchema.safeParse(id);
+    if (!idCheck.success) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        details: [{ field: 'id', message: 'id must be a valid UUID' }],
+      });
+    }
+
+    const data = await this.tasksService.deleteTask(idCheck.data, req.user!);
+
+    return {
+      success: true,
+      message: 'Task deleted successfully',
+      data,
+      meta: null,
+    };
+  }
+
+  @Post(':id/assign')
+  @HttpCode(HttpStatus.OK)
+  async assignTask(
     @Param('id') id: string,
     @Body() body: unknown,
     @Req() req: Request,
@@ -315,13 +386,63 @@ export class TasksController {
       });
     }
 
+    const parseResult = assignTaskSchema.safeParse(body);
+    if (!parseResult.success) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        details: parseResult.error.issues.map((issue) => ({
+          field: issue.path.join('.') || 'body',
+          message: issue.message,
+        })),
+      });
+    }
+
+    const data = await this.tasksService.assignTask(
+      idCheck.data,
+      parseResult.data,
+      req.user!,
+    );
+
+    return {
+      success: true,
+      message: 'Task assigned successfully',
+      data,
+      meta: null,
+    };
+  }
+
+  @Patch(':taskId/assignments/:id/status')
+  async updateNestedAssignmentStatus(
+    @Param('taskId') taskId: string,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: Request,
+  ) {
+    const taskIdCheck = uuidParamSchema.safeParse(taskId);
+    const idCheck = uuidParamSchema.safeParse(id);
+    if (!taskIdCheck.success || !idCheck.success) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        details: [
+          ...(!taskIdCheck.success
+            ? [{ field: 'taskId', message: 'taskId must be a valid UUID' }]
+            : []),
+          ...(!idCheck.success
+            ? [{ field: 'id', message: 'id must be a valid UUID' }]
+            : []),
+        ],
+      });
+    }
+
     const parseResult = updateAssignmentStatusSchema.safeParse(body);
     if (!parseResult.success) {
       throw new BadRequestException({
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -331,6 +452,7 @@ export class TasksController {
       idCheck.data,
       parseResult.data,
       req.user!,
+      taskIdCheck.data,
     );
 
     return {
@@ -374,7 +496,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });
@@ -417,7 +539,7 @@ export class TasksController {
         code: 'VALIDATION_ERROR',
         message: 'Validation failed',
         details: parseResult.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
+          field: issue.path.join('.') || 'body',
           message: issue.message,
         })),
       });

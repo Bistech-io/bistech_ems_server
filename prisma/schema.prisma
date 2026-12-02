@@ -172,8 +172,10 @@ model User {
   username          String        @db.Text
   email             String        @db.Text
   displayName       String        @map("display_name") @db.Text
-  passwordHash      String?       @map("password_hash") @db.Text
-  accountStatus     AccountStatus @default(invited) @map("account_status")
+  passwordHash           String?       @map("password_hash") @db.Text
+  passwordResetTokenHash String?       @map("password_reset_token_hash") @db.Text
+  passwordResetExpiresAt DateTime?     @map("password_reset_expires_at") @db.Timestamptz()
+  accountStatus          AccountStatus @default(invited) @map("account_status")
   failedLoginCount  Int           @default(0) @map("failed_login_count")
   lockedUntil       DateTime?     @map("locked_until") @db.Timestamptz()
   lastLoginAt       DateTime?     @map("last_login_at") @db.Timestamptz()
@@ -210,6 +212,7 @@ model User {
   @@unique([organizationId, id])
   @@unique([organizationId, email])
   @@unique([organizationId, username])
+  @@index([passwordResetTokenHash])
   @@map("users")
 }
 
@@ -326,6 +329,7 @@ model OtpChallenge {
   user User @relation(fields: [organizationId, userId], references: [organizationId, id])
 
   @@index([expiresAt])
+  @@index([organizationId, userId, purpose, consumedAt])
   @@map("otp_challenges")
 }
 

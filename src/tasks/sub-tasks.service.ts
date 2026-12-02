@@ -4,6 +4,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
+import { hasPermission } from '../auth/permission.utils.js';
+import { isDepartmentHeadRole } from '../auth/role.utils.js';
 import { PrismaService } from '../database/prisma.service.js';
 import type {
   CreateSubTaskDto,
@@ -11,14 +13,12 @@ import type {
   UpdateSubTaskDto,
 } from './dto/sub-task.dto.js';
 import { TasksRepository } from './tasks.repository.js';
+import {
+  computeSubTaskProgress,
+  type SubTaskProgressStats,
+} from './sub-task-progress.util.js';
 
-export interface SubTaskProgressDto {
-  total: number;
-  completed: number;
-  inProgress: number;
-  pending: number;
-  completionPercentage: number;
-}
+export type SubTaskProgressDto = SubTaskProgressStats;
 
 @Injectable()
 export class SubTasksService {
@@ -30,19 +30,7 @@ export class SubTasksService {
   private computeProgress(
     statuses: Array<{ status: SubTaskStatusValue | string }>,
   ): SubTaskProgressDto {
-    const total = statuses.length;
-    const completed = statuses.filter((s) => s.status === 'COMPLETED').length;
-    const inProgress = statuses.filter((s) => s.status === 'IN_PROGRESS').length;
-    const pending = statuses.filter((s) => s.status === 'PENDING').length;
-    const completionPercentage = total === 0 ? 0 : Math.round((completed / total) * 100);
-
-    return {
-      total,
-      completed,
-      inProgress,
-      pending,
-      completionPercentage,
-    };
+    return computeSubTaskProgress(statuses);
   }
 
   private mapSubTask(row: {
@@ -74,8 +62,14 @@ export class SubTasksService {
     caller: AuthenticatedUser,
   ) {
     const orgId = caller.organizationId;
-    const isSuperAdmin = caller.roles.includes('super_admin');
-    const isDeptHead = caller.roles.includes('department_head');
+    const isSuperAdmin =
+      hasPermission(caller, 'task.manage', 'org') ||
+      hasPermission(caller, 'task.read', 'org');
+    const isDeptHead =
+      isDepartmentHeadRole(caller.roles) ||
+      (!isSuperAdmin &&
+        (hasPermission(caller, 'task.manage', 'department') ||
+          hasPermission(caller, 'task.read', 'department')));
     const callerCtx = await this.tasksRepo.findCallerEmployeeContext(
       orgId,
       caller.userId,
