@@ -11,8 +11,15 @@ export interface SendPasswordResetEmailParams {
 export class MailService {
   private readonly logger = new Logger(MailService.name);
 
+  private cleanEnv(value?: string): string {
+    return (value ?? '').trim().replace(/^['"]|['"]$/g, '').trim();
+  }
+
   getFrontendUrl(): string {
-    const raw = process.env.FRONTEND_URL?.trim() || 'http://localhost:3000';
+    let raw = this.cleanEnv(process.env.FRONTEND_URL) || 'http://localhost:3000';
+    if (!/^https?:\/\//i.test(raw)) {
+      raw = `https://${raw}`;
+    }
     return raw.replace(/\/+$/, '');
   }
 
@@ -21,7 +28,7 @@ export class MailService {
   }
 
   private getResendApiKey(): string | null {
-    const key = process.env.RESEND_API_KEY?.trim();
+    const key = this.cleanEnv(process.env.RESEND_API_KEY);
     return key ? key : null;
   }
 
@@ -39,7 +46,10 @@ export class MailService {
     const safeName = params.recipientName?.trim() || 'there';
 
     if (!apiKey) {
-      if (process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test') {
+      if (process.env.NODE_ENV === 'production') {
+        throw new Error('Email delivery is not configured: RESEND_API_KEY is missing');
+      }
+      if (process.env.NODE_ENV !== 'test') {
         this.logger.log(
           `[Dev] RESEND_API_KEY not configured. Password reset link for ${params.to}: ${params.resetUrl}`,
         );
@@ -48,8 +58,8 @@ export class MailService {
     }
 
     const from =
-      process.env.RESEND_FROM?.trim() ||
-      process.env.MAIL_FROM?.trim() ||
+      this.cleanEnv(process.env.RESEND_FROM) ||
+      this.cleanEnv(process.env.MAIL_FROM) ||
       'BisTech EMS <onboarding@resend.dev>';
 
     const escapedName = this.escapeHtml(safeName);

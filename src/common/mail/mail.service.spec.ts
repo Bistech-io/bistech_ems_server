@@ -21,16 +21,22 @@ describe('MailService (Resend)', () => {
     sendMock.mockReset();
   });
 
-  it('builds password reset URL cleanly from FRONTEND_URL', () => {
+  it('builds password reset URL cleanly from FRONTEND_URL including schemeless values', () => {
     process.env.FRONTEND_URL = 'https://ems.bistech.io/';
     const service = new MailService();
     expect(service.buildPasswordResetUrl('abc123')).toBe(
       'https://ems.bistech.io/reset-password?token=abc123',
     );
+
+    process.env.FRONTEND_URL = '"ems.bistech.io"';
+    expect(service.buildPasswordResetUrl('abc123')).toBe(
+      'https://ems.bistech.io/reset-password?token=abc123',
+    );
   });
 
-  it('skips sending when RESEND_API_KEY is not configured', async () => {
+  it('skips sending in non-production and throws in production when RESEND_API_KEY is missing', async () => {
     delete process.env.RESEND_API_KEY;
+    process.env.NODE_ENV = 'test';
     const service = new MailService();
 
     await service.sendPasswordResetEmail({
@@ -40,6 +46,15 @@ describe('MailService (Resend)', () => {
     });
 
     expect(sendMock).not.toHaveBeenCalled();
+
+    process.env.NODE_ENV = 'production';
+    await expect(
+      service.sendPasswordResetEmail({
+        to: 'siam.bistech@gmail.com',
+        recipientName: 'Siam',
+        resetUrl: 'https://ems.bistech.io/reset-password?token=abc123',
+      }),
+    ).rejects.toThrow('Email delivery is not configured: RESEND_API_KEY is missing');
   });
 
   it('sends password reset email via Resend SDK when configured and surfaces API errors', async () => {
