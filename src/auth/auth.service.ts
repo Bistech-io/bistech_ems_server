@@ -4,6 +4,7 @@ import {
   UnauthorizedException,
   BadRequestException,
   UnprocessableEntityException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as argon2 from 'argon2';
@@ -527,7 +528,19 @@ export class AuthService {
         resetUrl,
       });
     } catch (err) {
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          passwordResetTokenHash: null,
+          passwordResetExpiresAt: null,
+        },
+      });
+      const detail = err instanceof Error ? err.message : 'Email provider rejected the request';
       console.error('[Auth] Failed to dispatch password reset email:', err);
+      throw new ServiceUnavailableException({
+        code: 'SERVICE_UNAVAILABLE',
+        message: `Unable to send password reset email: ${detail}`,
+      });
     }
 
     return { message: successMessage };
