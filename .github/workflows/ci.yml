@@ -28,6 +28,11 @@ jobs:
       - name: Run linter
         run: npm run lint
 
+      - name: Run unit and integration tests
+        run: npm test
+        env:
+          NODE_ENV: "test"
+
       - name: Run production build
         run: npm run build
         env:
