@@ -48,7 +48,7 @@ export const AUTH_CONSTANTS = {
   COOKIE_RESET_MAX_AGE_MS: 15 * 60 * 1000, // 15 mins
   MAX_FAILED_LOGIN_ATTEMPTS: 5,
   LOCKOUT_DURATION_MS: 15 * 60 * 1000, // 15 mins
-  OTP_TTL_MS: 10 * 60 * 1000, // 10 mins
+  OTP_TTL_MS: 5 * 60 * 1000, // 5 mins
   OTP_MAX_ATTEMPTS: 5,
   OTP_COOLDOWN_MS: 60 * 1000, // 60 secs
   RESET_TOKEN_TTL_MS: 15 * 60 * 1000, // 15 mins

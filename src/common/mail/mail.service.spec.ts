@@ -79,6 +79,24 @@ describe('MailService (Resend)', () => {
       }),
     );
 
+    sendMock.mockResolvedValueOnce({ data: { id: 'otp-email-456' }, error: null });
+    await service.sendPasswordResetOtpEmail({
+      to: 'siam.bistech@gmail.com',
+      recipientName: 'Siam',
+      otp: '482910',
+      expiresInMinutes: 5,
+    });
+
+    expect(sendMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        from: 'onboarding@resend.dev',
+        to: 'siam.bistech@gmail.com',
+        subject: 'Your BisTech EMS password reset code',
+        text: expect.stringContaining('482910'),
+        html: expect.stringContaining('482910'),
+      }),
+    );
+
     sendMock.mockResolvedValueOnce({
       data: null,
       error: { name: 'validation_error', message: 'Domain not verified' },
