@@ -153,9 +153,14 @@ export class AuthService {
         });
       }
 
+      const remainingAttempts = Math.max(
+        1,
+        AUTH_CONSTANTS.MAX_FAILED_LOGIN_ATTEMPTS - nextFailedCount,
+      );
+      const lockoutMinutes = Math.round(AUTH_CONSTANTS.LOCKOUT_DURATION_MS / 60_000);
       throw new UnauthorizedException({
         code: 'INVALID_CREDENTIALS',
-        message: 'Invalid username or password',
+        message: `Invalid username or password. ${remainingAttempts} attempt${remainingAttempts === 1 ? '' : 's'} remaining before a ${lockoutMinutes}-minute lockout.`,
       });
     }
 

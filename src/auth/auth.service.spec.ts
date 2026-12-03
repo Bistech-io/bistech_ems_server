@@ -165,7 +165,10 @@ describe('AuthService', () => {
         authService.login({ username: 'admin', password: 'WrongPassword!' }),
       ).rejects.toThrowError(
         expect.objectContaining({
-          response: expect.objectContaining({ code: 'INVALID_CREDENTIALS' }),
+          response: expect.objectContaining({
+            code: 'INVALID_CREDENTIALS',
+            message: expect.stringMatching(/4 attempts remaining/i),
+          }),
         }),
       );
 
@@ -176,6 +179,31 @@ describe('AuthService', () => {
           lockedUntil: null,
         },
       });
+    });
+
+    it('reports singular 1 attempt remaining before lockout on the 4th failed attempt', async () => {
+      const hash = await argon2.hash('CorrectPassword123!');
+      mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        username: 'admin',
+        passwordHash: hash,
+        failedLoginCount: 3,
+        lockedUntil: null,
+        accountStatus: 'active',
+      });
+      mockPrisma.user.update.mockResolvedValue({});
+
+      await expect(
+        authService.login({ username: 'admin', password: 'WrongPassword!' }),
+      ).rejects.toThrowError(
+        expect.objectContaining({
+          response: expect.objectContaining({
+            code: 'INVALID_CREDENTIALS',
+            message: expect.stringMatching(/1 attempt remaining before a 15-minute lockout/i),
+          }),
+        }),
+      );
     });
 
     it('allows successful login automatically once the 15-minute lockout has expired', async () => {
