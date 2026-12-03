@@ -1,0 +1,26 @@
+name: PR Target Branch Guard
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate-source-branch:
+    name: Enforce Allowed Source Branch for main
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check head branch name
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          if [[ "$HEAD_REF" == "dev" || "$HEAD_REF" == "release" || "$HEAD_REF" == release/* || "$HEAD_REF" == hotfix/* ]]; then
+            echo "Allowed source branch '$HEAD_REF' targeting main."
+            exit 0
+          else
+            echo "Blocked: '$HEAD_REF' cannot merge into 'main'. Open your PR against 'dev' instead."
+            exit 1
+          fi
