@@ -1,4 +1,4 @@
-export type AttendanceRecordStatus = 'present' | 'late' | 'absent';
+export type AttendanceRecordStatus = 'present' | 'late' | 'first_day' | 'absent';
 export type TodayAttendanceStatus = AttendanceRecordStatus | 'not_checked_in';
 export type AttendanceSource = 'web' | 'hr_correction';
 

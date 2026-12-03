@@ -107,12 +107,17 @@ export function evaluateCheckInPunctuality(
   checkInInstant: Date,
   timezone: string,
   settings: OrgAttendanceSettings,
-): { workDate: string; status: 'present' | 'late'; lateMinutes: number } {
+  joiningDateIso?: string,
+): { workDate: string; status: 'present' | 'late' | 'first_day'; lateMinutes: number } {
   const { dateStr, minutesSinceMidnight } = getOrgZonedParts(checkInInstant, timezone);
   const cutoffMinutes = parseTimeToMinutes(settings.workStart) + settings.graceMinutes;
 
   if (minutesSinceMidnight <= cutoffMinutes) {
     return { workDate: dateStr, status: 'present', lateMinutes: 0 };
+  }
+
+  if (joiningDateIso && dateStr === joiningDateIso) {
+    return { workDate: dateStr, status: 'first_day', lateMinutes: 0 };
   }
 
   return {
@@ -154,7 +159,12 @@ function resolveEffectiveFirstCheckInDate(input: BuildAttendanceBoardInput): str
 
   const consider = (row: StoredAttendanceRow | null) => {
     if (!row) return;
-    if (row.checkInAt !== null || row.status === 'present' || row.status === 'late') {
+    if (
+      row.checkInAt !== null ||
+      row.status === 'present' ||
+      row.status === 'late' ||
+      row.status === 'first_day'
+    ) {
       const iso = toIsoDateString(row.workDate);
       if (!earliest || iso < earliest) {
         earliest = iso;
@@ -275,7 +285,7 @@ export function buildAttendanceBoard(input: BuildAttendanceBoardInput): {
         isDerived: false,
       });
 
-      if (stored.status === 'present') presentDays += 1;
+      if (stored.status === 'present' || stored.status === 'first_day') presentDays += 1;
       else if (stored.status === 'late') lateDays += 1;
       else if (stored.status === 'absent') absentDays += 1;
 

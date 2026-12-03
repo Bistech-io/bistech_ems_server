@@ -164,10 +164,15 @@ export function computeHrDashboardMetrics(
     });
 
     if (emp.employmentStatus === 'active' && toIsoDateString(emp.joiningDate) <= todayDateStr) {
-      if (board.today.status === 'present') todayPresent += 1;
-      else if (board.today.status === 'late') todayLate += 1;
-      else if (board.today.status === 'absent') todayAbsent += 1;
-      else if (isWorkingDayToday) todayNotCheckedIn += 1;
+      if (board.today.status === 'present' || board.today.status === 'first_day') {
+        todayPresent += 1;
+      } else if (board.today.status === 'late') {
+        todayLate += 1;
+      } else if (board.today.status === 'absent') {
+        todayAbsent += 1;
+      } else if (isWorkingDayToday) {
+        todayNotCheckedIn += 1;
+      }
     }
 
     monthlyPresentDays += board.summary.presentDays;

@@ -247,7 +247,7 @@ export class AttendanceRepository {
     employeeId: string;
     workDateIso: string;
     checkInAt: Date;
-    status: 'present' | 'late';
+    status: 'present' | 'late' | 'first_day';
     lateMinutes: number;
     note?: string;
     checkInIp?: string | null;
@@ -440,7 +440,7 @@ export class AttendanceRepository {
         employeeId,
         OR: [
           { checkInAt: { not: null } },
-          { status: { in: ['present', 'late'] } },
+          { status: { in: ['present', 'late', 'first_day'] } },
         ],
       },
       orderBy: { workDate: 'asc' },
@@ -465,7 +465,7 @@ export class AttendanceRepository {
         employeeId: { in: employeeIds },
         OR: [
           { checkInAt: { not: null } },
-          { status: { in: ['present', 'late'] } },
+          { status: { in: ['present', 'late', 'first_day'] } },
         ],
       },
       _min: { workDate: true },
