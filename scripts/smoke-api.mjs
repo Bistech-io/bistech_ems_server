@@ -7,12 +7,14 @@
  *   npm run smoke:api -- --url http://localhost:4000
  */
 
-const TARGET_PRESETS = {
-  local: 'http://localhost:4000',
-  dev: 'https://bistech-ems-server-dev.vercel.app',
-  prod: 'https://bistech-ems-server.vercel.app',
-  'web-prod': 'https://bistech-ems.vercel.app',
-};
+import {
+  TARGET_PRESETS,
+  extractCookies,
+  loginAndCaptureSession,
+  mergeCookies,
+  printResultsTable,
+  runProbe,
+} from './lib/smoke-http.mjs';
 
 function parseArgs(argv) {
   const opts = {
@@ -34,127 +36,6 @@ function parseArgs(argv) {
     else if (arg === '--password' && argv[i + 1]) opts.password = argv[++i];
   }
   return opts;
-}
-
-function extractCookies(headers) {
-  if (typeof headers.getSetCookie === 'function') {
-    return headers.getSetCookie();
-  }
-  const raw = headers.get('set-cookie');
-  return raw ? [raw] : [];
-}
-
-function mergeCookies(jar, setCookieHeaders) {
-  for (const header of setCookieHeaders) {
-    const pair = header.split(';')[0]?.trim();
-    const eqIdx = pair?.indexOf('=') ?? -1;
-    if (eqIdx > 0) {
-      jar.set(pair.slice(0, eqIdx), pair.slice(eqIdx + 1));
-    }
-  }
-}
-
-function formatCookieHeader(jar) {
-  return Array.from(jar.entries())
-    .map(([k, v]) => `${k}=${v}`)
-    .join('; ');
-}
-
-async function runProbe(baseUrl, spec, jar, csrfToken) {
-  const started = performance.now();
-  const headers = { Accept: 'application/json' };
-  if (spec.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (spec.useCookies && jar.size > 0) {
-    headers.Cookie = formatCookieHeader(jar);
-  }
-  if (spec.csrf && csrfToken) {
-    headers['X-CSRF-Token'] = csrfToken;
-  }
-
-  let res;
-  let text = '';
-  let json = null;
-  let networkErr = null;
-  try {
-    res = await fetch(`${baseUrl}${spec.path}`, {
-      method: spec.method,
-      headers,
-      body: spec.body !== undefined ? JSON.stringify(spec.body) : undefined,
-      signal: AbortSignal.timeout(15_000),
-    });
-    text = await res.text();
-    if (text) {
-      try {
-        json = JSON.parse(text);
-      } catch {
-        json = null;
-      }
-    }
-  } catch (err) {
-    networkErr = err instanceof Error ? err.message : String(err);
-  }
-
-  const ms = Math.round(performance.now() - started);
-  const actualStatus = res ? res.status : 'ERR';
-  const expected = Array.isArray(spec.expectStatus) ? spec.expectStatus : [spec.expectStatus];
-
-  let ok = !networkErr && expected.includes(actualStatus);
-  let detail = networkErr || '';
-
-  if (ok && spec.validate) {
-    const checkMsg = spec.validate(json, res);
-    if (checkMsg) {
-      ok = false;
-      detail = checkMsg;
-    }
-  }
-
-  if (!ok && !detail && json?.error) {
-    const errCode = json.error.code || 'ERROR';
-    const errMsg = json.error.message || '';
-    detail = `${errCode}: ${errMsg}`.slice(0, 70);
-  }
-
-  return {
-    name: spec.name,
-    endpoint: `${spec.method} ${spec.path}`,
-    expected: expected.join('/'),
-    actual: String(actualStatus),
-    ms,
-    ok,
-    detail,
-    res,
-    json,
-  };
-}
-
-function printTable(results) {
-  const cols = {
-    status: 6,
-    name: Math.max(10, ...results.map((r) => r.name.length)),
-    endpoint: Math.max(12, ...results.map((r) => r.endpoint.length)),
-    exp: 8,
-    got: 6,
-    ms: 7,
-  };
-
-  const line = (s) => console.log(s);
-  const pad = (v, len) => String(v).padEnd(len, ' ');
-  const sep = `${'-'.repeat(cols.status)}  ${'-'.repeat(cols.name)}  ${'-'.repeat(cols.endpoint)}  ${'-'.repeat(cols.exp)}  ${'-'.repeat(cols.got)}  ${'-'.repeat(cols.ms)}  ------`;
-
-  line(
-    `${pad('STATE', cols.status)}  ${pad('CHECK', cols.name)}  ${pad('ENDPOINT', cols.endpoint)}  ${pad('EXPECTED', cols.exp)}  ${pad('ACTUAL', cols.got)}  ${pad('TIME', cols.ms)}  DETAIL`,
-  );
-  line(sep);
-
-  for (const r of results) {
-    const badge = r.ok ? 'PASS' : 'FAIL';
-    line(
-      `${pad(badge, cols.status)}  ${pad(r.name, cols.name)}  ${pad(r.endpoint, cols.endpoint)}  ${pad(r.expected, cols.exp)}  ${pad(r.actual, cols.got)}  ${pad(`${r.ms}ms`, cols.ms)}  ${r.detail || ''}`,
-    );
-  }
 }
 
 async function main() {
@@ -291,24 +172,11 @@ async function main() {
 
   // 3. Optional authenticated read & session-lifecycle sweep
   if (opts.username && opts.password) {
-    const loginResult = await runProbe(
-      baseUrl,
-      {
-        name: 'Auth login',
-        method: 'POST',
-        path: '/api/v1/auth/login',
-        body: { username: opts.username, password: opts.password },
-        expectStatus: 200,
-      },
-      jar,
-      csrfToken,
-    );
-    results.push(loginResult);
+    const session = await loginAndCaptureSession(baseUrl, opts.username, opts.password, jar);
+    results.push(session.loginResult);
+    csrfToken = session.csrfToken;
 
-    if (loginResult.ok && loginResult.res) {
-      mergeCookies(jar, extractCookies(loginResult.res.headers));
-      csrfToken = loginResult.json?.data?.csrfToken || '';
-
+    if (session.loginResult.ok) {
       const expectedAuthStatus = opts.strict200 ? 200 : [200, 403];
       const authRoutes = [
         ['Auth /me (authed)', '/api/v1/auth/me', 200],
@@ -390,7 +258,7 @@ async function main() {
     );
   }
 
-  printTable(results);
+  printResultsTable(results);
 
   const failed = results.filter((r) => !r.ok);
   console.log(`\nSummary: ${results.length - failed.length}/${results.length} passed, ${failed.length} failed.`);
