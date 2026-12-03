@@ -99,10 +99,11 @@ export class AuthService {
     }
 
     // 3. Lockout check
-    if (user.lockedUntil && user.lockedUntil > new Date()) {
+    const lockCheckNow = new Date();
+    if (user.lockedUntil && user.lockedUntil > lockCheckNow) {
       throw new UnauthorizedException({
         code: 'ACCOUNT_LOCKED',
-        message: 'Account temporarily locked due to multiple failed login attempts. Please try again later.',
+        message: this.buildAccountLockedMessage(user.lockedUntil, lockCheckNow),
       });
     }
 
@@ -122,10 +123,19 @@ export class AuthService {
     }
 
     if (!passwordMatches) {
-      const nextFailedCount = user.failedLoginCount + 1;
+      const attemptNow = new Date();
+      // Reset the failed counter once an earlier lockout expires (or if count already reached max)
+      // so the user gets a fresh 5-attempt window instead of re-locking on the first wrong try.
+      const hasExpiredLock = Boolean(user.lockedUntil && user.lockedUntil <= attemptNow);
+      const effectiveFailedCount =
+        hasExpiredLock ||
+        (user.failedLoginCount ?? 0) >= AUTH_CONSTANTS.MAX_FAILED_LOGIN_ATTEMPTS
+          ? 0
+          : (user.failedLoginCount ?? 0);
+      const nextFailedCount = effectiveFailedCount + 1;
       const isLocking = nextFailedCount >= AUTH_CONSTANTS.MAX_FAILED_LOGIN_ATTEMPTS;
       const lockedUntil = isLocking
-        ? new Date(Date.now() + AUTH_CONSTANTS.LOCKOUT_DURATION_MS)
+        ? new Date(attemptNow.getTime() + AUTH_CONSTANTS.LOCKOUT_DURATION_MS)
         : null;
 
       await this.prisma.user.update({
@@ -136,10 +146,10 @@ export class AuthService {
         },
       });
 
-      if (isLocking) {
+      if (isLocking && lockedUntil) {
         throw new UnauthorizedException({
           code: 'ACCOUNT_LOCKED',
-          message: 'Account temporarily locked due to multiple failed login attempts. Please try again later.',
+          message: this.buildAccountLockedMessage(lockedUntil, attemptNow),
         });
       }
 
@@ -1032,6 +1042,12 @@ export class AuthService {
     });
 
     return { message: 'Password changed successfully' };
+  }
+
+  private buildAccountLockedMessage(lockedUntil: Date, now = new Date()): string {
+    const remainingMs = Math.max(0, lockedUntil.getTime() - now.getTime());
+    const remainingMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+    return `Account temporarily locked due to multiple failed login attempts. Please try again in ${remainingMinutes} minute${remainingMinutes === 1 ? '' : 's'}.`;
   }
 
   private validatePasswordStrength(password: string) {

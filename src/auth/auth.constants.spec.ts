@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { resolveJwtSecret } from './auth.constants.js';
+import { AUTH_CONSTANTS, resolveJwtSecret } from './auth.constants.js';
+
+describe('AUTH_CONSTANTS lockout policy', () => {
+  it('enforces max 5 failed login attempts and a 15-minute lockout window', () => {
+    expect(AUTH_CONSTANTS.MAX_FAILED_LOGIN_ATTEMPTS).toBe(5);
+    expect(AUTH_CONSTANTS.LOCKOUT_DURATION_MS).toBe(15 * 60 * 1000);
+  });
+});
 
 describe('resolveJwtSecret', () => {
   it('returns configured JWT_SECRET directly when at least 32 bytes', () => {

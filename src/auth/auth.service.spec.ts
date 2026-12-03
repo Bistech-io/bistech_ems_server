@@ -109,7 +109,7 @@ describe('AuthService', () => {
       );
     });
 
-    it('locks account and throws ACCOUNT_LOCKED on 5th failed attempt', async () => {
+    it('locks account for 15 minutes and throws ACCOUNT_LOCKED on 5th failed attempt', async () => {
       const hash = await argon2.hash('CorrectPassword123!');
       mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
       mockPrisma.user.findUnique.mockResolvedValue({
@@ -122,23 +122,95 @@ describe('AuthService', () => {
       });
       mockPrisma.user.update.mockResolvedValue({});
 
+      const beforeMs = Date.now();
       await expect(
         authService.login({ username: 'admin', password: 'WrongPassword!' }),
       ).rejects.toThrowError(
         expect.objectContaining({
-          response: expect.objectContaining({ code: 'ACCOUNT_LOCKED' }),
-        }),
-      );
-
-      expect(mockPrisma.user.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 'user-1' },
-          data: expect.objectContaining({
-            failedLoginCount: 5,
-            lockedUntil: expect.any(Date),
+          response: expect.objectContaining({
+            code: 'ACCOUNT_LOCKED',
+            message: expect.stringMatching(/try again in 15 minutes/i),
           }),
         }),
       );
+      const afterMs = Date.now();
+
+      const updateCall = mockPrisma.user.update.mock.calls[0]?.[0];
+      expect(updateCall).toMatchObject({
+        where: { id: 'user-1' },
+        data: {
+          failedLoginCount: 5,
+          lockedUntil: expect.any(Date),
+        },
+      });
+      const lockMs = (updateCall.data.lockedUntil as Date).getTime();
+      expect(lockMs).toBeGreaterThanOrEqual(beforeMs + 15 * 60 * 1000 - 1000);
+      expect(lockMs).toBeLessThanOrEqual(afterMs + 15 * 60 * 1000 + 1000);
+    });
+
+    it('resets failedLoginCount after 15-minute lockout expires so user gets 5 fresh attempts', async () => {
+      const hash = await argon2.hash('CorrectPassword123!');
+      mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        username: 'admin',
+        passwordHash: hash,
+        failedLoginCount: 5,
+        lockedUntil: new Date(Date.now() - 60 * 1000), // expired 1 minute ago
+        accountStatus: 'active',
+      });
+      mockPrisma.user.update.mockResolvedValue({});
+
+      await expect(
+        authService.login({ username: 'admin', password: 'WrongPassword!' }),
+      ).rejects.toThrowError(
+        expect.objectContaining({
+          response: expect.objectContaining({ code: 'INVALID_CREDENTIALS' }),
+        }),
+      );
+
+      expect(mockPrisma.user.update).toHaveBeenCalledWith({
+        where: { id: 'user-1' },
+        data: {
+          failedLoginCount: 1,
+          lockedUntil: null,
+        },
+      });
+    });
+
+    it('allows successful login automatically once the 15-minute lockout has expired', async () => {
+      const hash = await argon2.hash('Password123!');
+      mockPrisma.organization.findUnique.mockResolvedValue({ id: 'org-1', slug: 'bistech' });
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        username: 'admin',
+        displayName: 'Admin User',
+        email: 'admin@bistech.io',
+        passwordHash: hash,
+        failedLoginCount: 5,
+        lockedUntil: new Date(Date.now() - 5 * 1000), // just expired
+        accountStatus: 'active',
+        employee: null,
+        userRoles: [{ role: { id: 'role-1', name: 'super_admin' } }],
+      });
+      mockPrisma.user.update.mockResolvedValue({});
+      mockPrisma.userSession.create.mockResolvedValue({ id: 'session-unlocked' });
+      mockPrisma.rolePermission.findMany.mockResolvedValue([]);
+
+      const result = await authService.login({
+        username: 'admin',
+        password: 'Password123!',
+      });
+
+      expect(result.accessToken).toBeDefined();
+      expect(mockPrisma.user.update).toHaveBeenCalledWith({
+        where: { id: 'user-1' },
+        data: {
+          failedLoginCount: 0,
+          lockedUntil: null,
+          lastLoginAt: expect.any(Date),
+        },
+      });
     });
 
     it('succeeds with valid credentials, resets lockout, and returns session data', async () => {
