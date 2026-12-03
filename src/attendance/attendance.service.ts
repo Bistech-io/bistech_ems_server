@@ -71,11 +71,15 @@ export class AttendanceService {
     }
 
     const settings = normalizeOrgSettings(context.settings);
+    const priorCheckIn = await this.attendanceRepo.findFirstCheckInDate(
+      organizationId,
+      context.employeeId,
+    );
     const { workDate, status, lateMinutes } = evaluateCheckInPunctuality(
       now,
       context.timezone,
       settings,
-      toIsoDateString(context.joiningDate),
+      priorCheckIn === null,
     );
 
     const existing = await this.attendanceRepo.findRecordByDate(

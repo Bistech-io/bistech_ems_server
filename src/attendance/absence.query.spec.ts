@@ -40,12 +40,12 @@ describe('evaluateCheckInPunctuality', () => {
     });
   });
 
-  it('marks check-in on joiningDate after start + grace as first_day instead of late', () => {
+  it('marks very first check-in after start + grace as first_day instead of late', () => {
     const result = evaluateCheckInPunctuality(
       new Date('2026-11-18T03:27:00Z'),
       'Asia/Dhaka',
       SETTINGS,
-      '2026-11-18',
+      true,
     );
 
     expect(result).toEqual({
