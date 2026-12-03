@@ -75,6 +75,7 @@ export class AttendanceService {
       now,
       context.timezone,
       settings,
+      toIsoDateString(context.joiningDate),
     );
 
     const existing = await this.attendanceRepo.findRecordByDate(
@@ -520,7 +521,7 @@ export class AttendanceService {
           expectedCount: 0,
         };
 
-        if (rec.status === 'present') bucket.presentCount += 1;
+        if (rec.status === 'present' || rec.status === 'first_day') bucket.presentCount += 1;
         else if (rec.status === 'late') bucket.lateCount += 1;
         else bucket.absentCount += 1;
 

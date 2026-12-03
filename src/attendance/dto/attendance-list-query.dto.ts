@@ -8,7 +8,7 @@ export const attendanceListQuerySchema = z
     departmentId: z.string().uuid('departmentId must be a valid UUID').optional(),
     from: z.string().regex(ISO_DATE_RE, 'from must be a valid YYYY-MM-DD date').optional(),
     to: z.string().regex(ISO_DATE_RE, 'to must be a valid YYYY-MM-DD date').optional(),
-    status: z.enum(['present', 'late', 'absent']).optional(),
+    status: z.enum(['present', 'late', 'first_day', 'absent']).optional(),
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
   })
@@ -38,7 +38,7 @@ export interface HrAttendanceListItemDto {
   id: string | null;
   workDate: string;
   checkInAt: string | null;
-  status: 'present' | 'late' | 'absent';
+  status: 'present' | 'late' | 'first_day' | 'absent';
   source: 'web' | 'hr_correction' | null;
   lateMinutes: number;
   note: string | null;

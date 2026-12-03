@@ -39,6 +39,21 @@ describe('evaluateCheckInPunctuality', () => {
       lateMinutes: 12,
     });
   });
+
+  it('marks check-in on joiningDate after start + grace as first_day instead of late', () => {
+    const result = evaluateCheckInPunctuality(
+      new Date('2026-11-18T03:27:00Z'),
+      'Asia/Dhaka',
+      SETTINGS,
+      '2026-11-18',
+    );
+
+    expect(result).toEqual({
+      workDate: '2026-11-18',
+      status: 'first_day',
+      lateMinutes: 0,
+    });
+  });
 });
 
 describe('buildAttendanceBoard', () => {
