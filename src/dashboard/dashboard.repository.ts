@@ -297,7 +297,7 @@ export class DashboardRepository {
         employeeId,
         OR: [
           { checkInAt: { not: null } },
-          { status: { in: ['present', 'late'] } },
+          { status: { in: ['present', 'late', 'first_day'] } },
         ],
       },
       orderBy: { workDate: 'asc' },
@@ -316,7 +316,7 @@ export class DashboardRepository {
         organizationId,
         OR: [
           { checkInAt: { not: null } },
-          { status: { in: ['present', 'late'] } },
+          { status: { in: ['present', 'late', 'first_day'] } },
         ],
       },
       _min: { workDate: true },
