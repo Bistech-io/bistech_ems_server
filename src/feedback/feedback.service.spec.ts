@@ -7,7 +7,8 @@ import { FeedbackService } from './feedback.service.js';
 const ORG_ID = '11111111-1111-1111-1111-111111111111';
 const USER_EMP_ID = '22222222-2222-2222-2222-222222222222';
 const USER_ADMIN_ID = '33333333-3333-3333-3333-333333333333';
-const FEEDBACK_ID = '44444444-4444-4444-4444-444444444444';
+const OPINION_ID = '44444444-4444-4444-4444-444444444444';
+const NOTICE_ID = '88888888-8888-4888-8888-888888888888';
 
 const EMPLOYEE_CALLER: AuthenticatedUser = {
   userId: USER_EMP_ID,
@@ -23,12 +24,11 @@ const ADMIN_CALLER: AuthenticatedUser = {
   roles: ['super_admin'],
 };
 
-function makeFeedbackRow(overrides: Record<string, unknown> = {}) {
+function makeOpinionRow(overrides: Record<string, unknown> = {}) {
   return {
-    id: FEEDBACK_ID,
+    id: OPINION_ID,
     organizationId: ORG_ID,
     submittedBy: USER_EMP_ID,
-    isNotice: false,
     kind: 'issue',
     category: 'workplace',
     subject: 'AC temperature in Zone B',
@@ -45,18 +45,47 @@ function makeFeedbackRow(overrides: Record<string, unknown> = {}) {
       email: 'ashik@bistech.io',
     },
     handler: null,
+    _count: { stickyNotes: 0 },
+    ...overrides,
+  };
+}
+
+function makeNoticeRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: NOTICE_ID,
+    organizationId: ORG_ID,
+    submittedBy: USER_ADMIN_ID,
+    category: 'general',
+    subject: 'Office Closed This Friday',
+    body: 'All offices will be closed this Friday for annual maintenance.',
+    status: 'open',
+    resolutionNote: null,
+    handledBy: null,
+    handledAt: null,
+    pinExpiresAt: null,
+    createdAt: new Date('2026-11-25T09:00:00Z'),
+    updatedAt: new Date('2026-11-25T09:00:00Z'),
+    submitter: {
+      id: USER_ADMIN_ID,
+      displayName: 'BisTech Admin',
+      email: 'admin@bistech.io',
+    },
+    handler: null,
+    _count: { stickyNotes: 0 },
     ...overrides,
   };
 }
 
 describe('FeedbackService', () => {
-  it('allows any authenticated user to create an issue or suggestion with audit log', async () => {
-    const createMock = vi.fn().mockResolvedValue(makeFeedbackRow());
+  it('stores opinions in boardOpinion with audit log', async () => {
+    const opinionCreateMock = vi.fn().mockResolvedValue(makeOpinionRow());
+    const noticeCreateMock = vi.fn();
     const auditMock = vi.fn().mockResolvedValue({});
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
-          feedbackItem: { create: createMock },
+          boardOpinion: { create: opinionCreateMock },
+          boardNotice: { create: noticeCreateMock },
           auditLog: { create: auditMock },
         }),
       ),
@@ -75,18 +104,21 @@ describe('FeedbackService', () => {
     );
 
     expect(result).toMatchObject({
-      id: FEEDBACK_ID,
+      id: OPINION_ID,
       organizationId: ORG_ID,
+      isNotice: false,
       kind: 'issue',
       status: 'open',
+      pinExpiresAt: null,
       submitter: {
         id: USER_EMP_ID,
         displayName: 'Ashikur Rahman',
         email: 'ashik@bistech.io',
       },
     });
-    expect(createMock).toHaveBeenCalled();
-    expect(auditMock).toHaveBeenCalled();
+    expect(opinionCreateMock).toHaveBeenCalledTimes(1);
+    expect(noticeCreateMock).not.toHaveBeenCalled();
+    expect(auditMock).toHaveBeenCalledTimes(1);
   });
 
   it('rejects reusing an Idempotency-Key with a different payload', async () => {
@@ -116,13 +148,24 @@ describe('FeedbackService', () => {
     ).rejects.toThrow(ConflictException);
   });
 
-  it('lists all company-scoped issues and suggestions with author details for any role', async () => {
-    const countMock = vi.fn().mockResolvedValue(1);
-    const findManyMock = vi.fn().mockResolvedValue([makeFeedbackRow()]);
+  it('purges expired notices permanently before listing active notices and opinions', async () => {
+    const deleteManyMock = vi.fn().mockResolvedValue({ count: 1 });
+    const noticeCountMock = vi.fn().mockResolvedValue(1);
+    const noticeFindManyMock = vi.fn().mockResolvedValue([
+      makeNoticeRow({ pinExpiresAt: new Date('2027-01-01T00:00:00Z') }),
+    ]);
+    const opinionCountMock = vi.fn().mockResolvedValue(1);
+    const opinionFindManyMock = vi.fn().mockResolvedValue([makeOpinionRow()]);
+
     const prisma = {
-      feedbackItem: {
-        count: countMock,
-        findMany: findManyMock,
+      boardNotice: {
+        deleteMany: deleteManyMock,
+        count: noticeCountMock,
+        findMany: noticeFindManyMock,
+      },
+      boardOpinion: {
+        count: opinionCountMock,
+        findMany: opinionFindManyMock,
       },
     } as unknown as PrismaService;
 
@@ -132,31 +175,62 @@ describe('FeedbackService', () => {
       limit: 20,
     });
 
-    expect(countMock).toHaveBeenCalledWith({
-      where: { organizationId: ORG_ID },
+    expect(deleteManyMock).toHaveBeenCalledWith({
+      where: {
+        organizationId: ORG_ID,
+        pinExpiresAt: { lte: expect.any(Date) },
+      },
     });
-    expect(res.items).toHaveLength(1);
-    expect(res.items[0].submitter.displayName).toBe('Ashikur Rahman');
-    expect(res.meta).toEqual({ page: 1, limit: 20, total: 1, totalPages: 1 });
+    expect(res.items).toHaveLength(2);
+    expect(res.items[0].isNotice).toBe(true);
+    expect(res.items[0].pinExpiresAt).toBe('2027-01-01T00:00:00.000Z');
+    expect(res.items[1].isNotice).toBe(false);
+    expect(res.items[1].submitter.displayName).toBe('Ashikur Rahman');
+    expect(res.meta).toEqual({ page: 1, limit: 20, total: 2, totalPages: 1 });
   });
 
-  it('throws 404 NotFoundException when feedback item is outside caller company or missing', async () => {
+  it('deletes an expired notice permanently on getFeedbackById and throws 404', async () => {
+    const deleteNoticeMock = vi.fn().mockResolvedValue({});
     const prisma = {
-      feedbackItem: {
+      boardNotice: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValue(makeNoticeRow({ pinExpiresAt: new Date('2020-01-01T00:00:00Z') })),
+        delete: deleteNoticeMock,
+      },
+      boardOpinion: {
         findFirst: vi.fn().mockResolvedValue(null),
       },
     } as unknown as PrismaService;
 
     const service = new FeedbackService(prisma);
 
-    await expect(service.getFeedbackById(FEEDBACK_ID, EMPLOYEE_CALLER)).rejects.toThrow(
+    await expect(service.getFeedbackById(NOTICE_ID, EMPLOYEE_CALLER)).rejects.toThrow(
+      NotFoundException,
+    );
+    expect(deleteNoticeMock).toHaveBeenCalledWith({ where: { id: NOTICE_ID } });
+  });
+
+  it('throws 404 NotFoundException when item is missing from both notice and opinion tables', async () => {
+    const prisma = {
+      boardNotice: {
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
+      boardOpinion: {
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
+    } as unknown as PrismaService;
+
+    const service = new FeedbackService(prisma);
+
+    await expect(service.getFeedbackById(OPINION_ID, EMPLOYEE_CALLER)).rejects.toThrow(
       NotFoundException,
     );
   });
 
   it('allows super_admin to update status and rejects non-super_admin with 403', async () => {
     const updateMock = vi.fn().mockResolvedValue(
-      makeFeedbackRow({
+      makeOpinionRow({
         status: 'resolved',
         resolutionNote: 'Technician fixed the AC unit.',
         handledBy: USER_ADMIN_ID,
@@ -167,8 +241,9 @@ describe('FeedbackService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
-          feedbackItem: {
-            findFirst: vi.fn().mockResolvedValue(makeFeedbackRow()),
+          boardNotice: { findFirst: vi.fn().mockResolvedValue(null) },
+          boardOpinion: {
+            findFirst: vi.fn().mockResolvedValue(makeOpinionRow()),
             update: updateMock,
           },
           auditLog: { create: vi.fn().mockResolvedValue({}) },
@@ -179,11 +254,11 @@ describe('FeedbackService', () => {
     const service = new FeedbackService(prisma);
 
     await expect(
-      service.updateFeedback(FEEDBACK_ID, { status: 'resolved' }, EMPLOYEE_CALLER),
+      service.updateFeedback(OPINION_ID, { status: 'resolved' }, EMPLOYEE_CALLER),
     ).rejects.toThrow(ForbiddenException);
 
     const updated = await service.updateFeedback(
-      FEEDBACK_ID,
+      OPINION_ID,
       { status: 'resolved', resolutionNote: 'Technician fixed the AC unit.' },
       ADMIN_CALLER,
     );
@@ -192,14 +267,15 @@ describe('FeedbackService', () => {
     expect(updated.resolutionNote).toBe('Technician fixed the AC unit.');
   });
 
-  it('allows creator, super_admin, and hr_manager to delete feedback, and rejects others with 403', async () => {
+  it('allows creator, super_admin, and hr_manager to delete opinions, and rejects others with 403', async () => {
     const deleteMock = vi.fn().mockResolvedValue({});
     const auditMock = vi.fn().mockResolvedValue({});
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
-          feedbackItem: {
-            findFirst: vi.fn().mockResolvedValue(makeFeedbackRow()),
+          boardNotice: { findFirst: vi.fn().mockResolvedValue(null) },
+          boardOpinion: {
+            findFirst: vi.fn().mockResolvedValue(makeOpinionRow()),
             delete: deleteMock,
           },
           auditLog: { create: auditMock },
@@ -216,7 +292,7 @@ describe('FeedbackService', () => {
       roles: ['department_head'],
     };
 
-    await expect(service.deleteFeedback(FEEDBACK_ID, otherUser)).rejects.toThrow(
+    await expect(service.deleteFeedback(OPINION_ID, otherUser)).rejects.toThrow(
       ForbiddenException,
     );
 
@@ -227,25 +303,26 @@ describe('FeedbackService', () => {
       roles: ['hr_manager'],
     };
 
-    await expect(service.deleteFeedback(FEEDBACK_ID, EMPLOYEE_CALLER)).resolves.toEqual({
-      id: FEEDBACK_ID,
+    await expect(service.deleteFeedback(OPINION_ID, EMPLOYEE_CALLER)).resolves.toEqual({
+      id: OPINION_ID,
     });
-    await expect(service.deleteFeedback(FEEDBACK_ID, ADMIN_CALLER)).resolves.toEqual({
-      id: FEEDBACK_ID,
+    await expect(service.deleteFeedback(OPINION_ID, ADMIN_CALLER)).resolves.toEqual({
+      id: OPINION_ID,
     });
-    await expect(service.deleteFeedback(FEEDBACK_ID, hrCaller)).resolves.toEqual({
-      id: FEEDBACK_ID,
+    await expect(service.deleteFeedback(OPINION_ID, hrCaller)).resolves.toEqual({
+      id: OPINION_ID,
     });
     expect(deleteMock).toHaveBeenCalledTimes(3);
     expect(auditMock).toHaveBeenCalledTimes(3);
   });
 
-  it('lists, creates, updates, and deletes feedback comments with proper authorization', async () => {
-    const commentId = '77777777-7777-4777-8777-777777777777';
-    const commentRow = {
-      id: commentId,
+  it('lists, creates, updates, and deletes small sticky notes in boardStickyNote with proper authorization', async () => {
+    const noteId = '77777777-7777-4777-8777-777777777777';
+    const noteRow = {
+      id: noteId,
       organizationId: ORG_ID,
-      feedbackId: FEEDBACK_ID,
+      noticeId: null,
+      opinionId: OPINION_ID,
       authorUserId: USER_EMP_ID,
       body: 'We noticed the same issue on floor 2.',
       createdAt: new Date('2026-11-25T11:00:00Z'),
@@ -263,24 +340,37 @@ describe('FeedbackService', () => {
       roles: ['employee'],
     };
 
+    const createStickyNoteMock = vi.fn().mockResolvedValue(noteRow);
     const prisma = {
-      feedbackItem: {
-        findFirst: vi.fn().mockResolvedValue({ id: FEEDBACK_ID }),
+      boardNotice: {
+        findFirst: vi.fn().mockResolvedValue(null),
       },
-      feedbackComment: {
+      boardOpinion: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: OPINION_ID,
+          submittedBy: USER_EMP_ID,
+          kind: 'issue',
+        }),
+      },
+      boardStickyNote: {
         count: vi.fn().mockResolvedValue(1),
-        findMany: vi.fn().mockResolvedValue([commentRow]),
+        findMany: vi.fn().mockResolvedValue([noteRow]),
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
-          feedbackItem: {
-            findFirst: vi.fn().mockResolvedValue({ id: FEEDBACK_ID }),
+          boardNotice: { findFirst: vi.fn().mockResolvedValue(null) },
+          boardOpinion: {
+            findFirst: vi.fn().mockResolvedValue({
+              id: OPINION_ID,
+              submittedBy: USER_EMP_ID,
+              kind: 'issue',
+            }),
           },
-          feedbackComment: {
-            create: vi.fn().mockResolvedValue(commentRow),
-            findFirst: vi.fn().mockResolvedValue(commentRow),
-            update: vi.fn().mockResolvedValue({ ...commentRow, body: 'Updated comment' }),
-            delete: vi.fn().mockResolvedValue({ id: commentId }),
+          boardStickyNote: {
+            create: createStickyNoteMock,
+            findFirst: vi.fn().mockResolvedValue(noteRow),
+            update: vi.fn().mockResolvedValue({ ...noteRow, body: 'Updated comment' }),
+            delete: vi.fn().mockResolvedValue({ id: noteId }),
           },
           auditLog: { create: vi.fn().mockResolvedValue({}) },
         }),
@@ -289,44 +379,56 @@ describe('FeedbackService', () => {
 
     const service = new FeedbackService(prisma);
 
-    const listRes = await service.listComments(FEEDBACK_ID, otherUser, { page: 1, limit: 20 });
+    const listRes = await service.listComments(OPINION_ID, otherUser, { page: 1, limit: 20 });
     expect(listRes.items).toHaveLength(1);
+    expect(listRes.items[0].feedbackId).toBe(OPINION_ID);
     expect(listRes.items[0].author.displayName).toBe('Ashikur Rahman');
 
     const created = await service.createComment(
-      FEEDBACK_ID,
+      OPINION_ID,
       { body: 'We noticed the same issue on floor 2.' },
       EMPLOYEE_CALLER,
     );
-    expect(created.id).toBe(commentId);
+    expect(created.id).toBe(noteId);
+    expect(createStickyNoteMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          opinionId: OPINION_ID,
+          authorUserId: USER_EMP_ID,
+        }),
+      }),
+    );
 
     await expect(
-      service.updateComment(FEEDBACK_ID, commentId, { body: 'Hijack' }, otherUser),
+      service.updateComment(OPINION_ID, noteId, { body: 'Hijack' }, otherUser),
     ).rejects.toThrow(ForbiddenException);
 
     const updated = await service.updateComment(
-      FEEDBACK_ID,
-      commentId,
+      OPINION_ID,
+      noteId,
       { body: 'Updated comment' },
       EMPLOYEE_CALLER,
     );
     expect(updated.body).toBe('Updated comment');
 
     await expect(
-      service.deleteComment(FEEDBACK_ID, commentId, otherUser),
+      service.deleteComment(OPINION_ID, noteId, otherUser),
     ).rejects.toThrow(ForbiddenException);
 
     await expect(
-      service.deleteComment(FEEDBACK_ID, commentId, EMPLOYEE_CALLER),
-    ).resolves.toEqual({ id: commentId });
+      service.deleteComment(OPINION_ID, noteId, EMPLOYEE_CALLER),
+    ).resolves.toEqual({ id: noteId });
   });
 
-  it('allows super_admin, hr_manager, and dept_head to post notices and rejects regular employees with 403', async () => {
-    const createMock = vi.fn().mockResolvedValue(makeFeedbackRow({ isNotice: true }));
+  it('stores notices with pinExpiresAt in boardNotice and rejects regular employees with 403', async () => {
+    const expiresIso = '2027-01-15T12:00:00.000Z';
+    const noticeCreateMock = vi
+      .fn()
+      .mockResolvedValue(makeNoticeRow({ pinExpiresAt: new Date(expiresIso) }));
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
-          feedbackItem: { create: createMock },
+          boardNotice: { create: noticeCreateMock },
           auditLog: { create: vi.fn().mockResolvedValue({}) },
         }),
       ),
@@ -339,6 +441,7 @@ describe('FeedbackService', () => {
       category: 'general' as const,
       subject: 'Office Closed This Friday',
       body: 'All offices will be closed this Friday for annual maintenance.',
+      pinExpiresAt: expiresIso,
     };
 
     await expect(service.createFeedback(noticeDto, EMPLOYEE_CALLER)).rejects.toThrow(
@@ -358,13 +461,19 @@ describe('FeedbackService', () => {
       roles: ['dept_head'],
     };
 
-    const adminRes = await service.createFeedback(noticeDto, ADMIN_CALLER);
-    expect(adminRes).toMatchObject({ isNotice: true });
-
-    const hrRes = await service.createFeedback(noticeDto, hrCaller);
-    expect(hrRes).toMatchObject({ isNotice: true });
-
-    const headRes = await service.createFeedback(noticeDto, deptHeadCaller);
-    expect(headRes).toMatchObject({ isNotice: true });
+    const resAdmin = await service.createFeedback(noticeDto, ADMIN_CALLER);
+    expect(resAdmin).toMatchObject({
+      isNotice: true,
+      pinExpiresAt: expiresIso,
+    });
+    await expect(service.createFeedback(noticeDto, hrCaller)).resolves.toMatchObject({
+      isNotice: true,
+      pinExpiresAt: expiresIso,
+    });
+    await expect(service.createFeedback(noticeDto, deptHeadCaller)).resolves.toMatchObject({
+      isNotice: true,
+      pinExpiresAt: expiresIso,
+    });
+    expect(noticeCreateMock).toHaveBeenCalledTimes(3);
   });
 });

@@ -203,9 +203,11 @@ model User {
   taskSubmissionsReviewed    TaskSubmission[]             @relation("TaskSubmissionReviewer")
   taskComments               TaskComment[]                @relation("TaskCommentAuthor")
   taskStatusEventsActed      TaskStatusEvent[]            @relation("TaskStatusEventActor")
-  feedbackItemsSubmitted     FeedbackItem[]               @relation("FeedbackSubmitter")
-  feedbackItemsHandled       FeedbackItem[]               @relation("FeedbackHandler")
-  feedbackComments           FeedbackComment[]            @relation("FeedbackCommentAuthor")
+  boardNoticesSubmitted      BoardNotice[]                @relation("BoardNoticeSubmitter")
+  boardNoticesHandled        BoardNotice[]                @relation("BoardNoticeHandler")
+  boardOpinionsSubmitted     BoardOpinion[]               @relation("BoardOpinionSubmitter")
+  boardOpinionsHandled       BoardOpinion[]               @relation("BoardOpinionHandler")
+  boardStickyNotes           BoardStickyNote[]            @relation("BoardStickyNoteAuthor")
   notifications              Notification[]
   auditLogsActed             AuditLog[]                   @relation("AuditLogActor")
   idempotencyKeys            IdempotencyKey[]
@@ -720,13 +722,38 @@ model TaskStatusEvent {
 // 5. Feedback, Notifications, Audit & Platform
 // ------------------------------------------------------
 
-model FeedbackItem {
+model BoardNotice {
   id             String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   organizationId String           @map("organization_id") @db.Uuid
   submittedBy    String           @map("submitted_by") @db.Uuid
-  isNotice       Boolean          @default(false) @map("is_notice")
-  kind           FeedbackKind
-  category       FeedbackCategory
+  category       FeedbackCategory @default(general)
+  subject        String           @db.Text
+  body           String           @db.Text
+  status         FeedbackStatus   @default(open)
+  resolutionNote String?          @map("resolution_note") @db.Text
+  handledBy      String?          @map("handled_by") @db.Uuid
+  handledAt      DateTime?        @map("handled_at") @db.Timestamptz()
+  pinExpiresAt   DateTime?        @map("pin_expires_at") @db.Timestamptz()
+  createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt      DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  submitter   User              @relation("BoardNoticeSubmitter", fields: [organizationId, submittedBy], references: [organizationId, id])
+  handler     User?             @relation("BoardNoticeHandler", fields: [organizationId, handledBy], references: [organizationId, id])
+  stickyNotes BoardStickyNote[]
+
+  @@unique([organizationId, id])
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@index([organizationId, pinExpiresAt])
+  @@index([submittedBy, createdAt(sort: Desc)])
+  @@map("board_notices")
+}
+
+model BoardOpinion {
+  id             String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String           @map("organization_id") @db.Uuid
+  submittedBy    String           @map("submitted_by") @db.Uuid
+  kind           FeedbackKind     @default(suggestion)
+  category       FeedbackCategory @default(general)
   subject        String           @db.Text
   body           String           @db.Text
   status         FeedbackStatus   @default(open)
@@ -736,31 +763,34 @@ model FeedbackItem {
   createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz()
   updatedAt      DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
 
-  submitter User              @relation("FeedbackSubmitter", fields: [organizationId, submittedBy], references: [organizationId, id])
-  handler   User?             @relation("FeedbackHandler", fields: [organizationId, handledBy], references: [organizationId, id])
-  comments  FeedbackComment[]
+  submitter   User              @relation("BoardOpinionSubmitter", fields: [organizationId, submittedBy], references: [organizationId, id])
+  handler     User?             @relation("BoardOpinionHandler", fields: [organizationId, handledBy], references: [organizationId, id])
+  stickyNotes BoardStickyNote[]
 
   @@unique([organizationId, id])
-  @@index([organizationId, isNotice, createdAt(sort: Desc)])
   @@index([organizationId, status, createdAt(sort: Desc)])
+  @@index([organizationId, createdAt(sort: Desc)])
   @@index([submittedBy, createdAt(sort: Desc)])
-  @@map("feedback_items")
+  @@map("board_opinions")
 }
 
-model FeedbackComment {
+model BoardStickyNote {
   id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   organizationId String   @map("organization_id") @db.Uuid
-  feedbackId     String   @map("feedback_id") @db.Uuid
+  noticeId       String?  @map("notice_id") @db.Uuid
+  opinionId      String?  @map("opinion_id") @db.Uuid
   authorUserId   String   @map("author_user_id") @db.Uuid
   body           String   @db.Text
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz()
   updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
 
-  feedback FeedbackItem @relation(fields: [organizationId, feedbackId], references: [organizationId, id], onDelete: Cascade)
-  author   User         @relation("FeedbackCommentAuthor", fields: [organizationId, authorUserId], references: [organizationId, id])
+  notice  BoardNotice?  @relation(fields: [organizationId, noticeId], references: [organizationId, id], onDelete: Cascade)
+  opinion BoardOpinion? @relation(fields: [organizationId, opinionId], references: [organizationId, id], onDelete: Cascade)
+  author  User          @relation("BoardStickyNoteAuthor", fields: [organizationId, authorUserId], references: [organizationId, id])
 
-  @@index([feedbackId, createdAt, id])
-  @@map("feedback_comments")
+  @@index([noticeId, createdAt, id])
+  @@index([opinionId, createdAt, id])
+  @@map("board_sticky_notes")
 }
 
 model Notification {

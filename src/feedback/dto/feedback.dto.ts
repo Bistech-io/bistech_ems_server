@@ -26,8 +26,32 @@ export const createFeedbackSchema = z
       .trim()
       .min(10, 'Description must be at least 10 characters')
       .max(4000, 'Description cannot exceed 4000 characters'),
+    pinExpiresAt: z
+      .string()
+      .datetime({ offset: true, message: 'Pin expiry must be a valid ISO-8601 timestamp' })
+      .nullable()
+      .optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.pinExpiresAt) {
+      if (!data.isNotice) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['pinExpiresAt'],
+          message: 'Pin timeout can only be set on pinned notices',
+        });
+        return;
+      }
+      if (new Date(data.pinExpiresAt).getTime() <= Date.now()) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['pinExpiresAt'],
+          message: 'Pin expiry must be in the future',
+        });
+      }
+    }
+  });
 
 export type CreateFeedbackDto = z.infer<typeof createFeedbackSchema>;
 
