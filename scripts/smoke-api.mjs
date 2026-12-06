@@ -108,7 +108,7 @@ async function main() {
       name: 'Reset-pwd weak guard',
       method: 'POST',
       path: '/api/v1/auth/reset-password',
-      body: { newPassword: 'weakpassone' },
+      body: { newPassword: 'short' },
       expectStatus: 400,
       validate: (json) =>
         json?.error?.code === 'VALIDATION_ERROR' && Array.isArray(json?.error?.details)

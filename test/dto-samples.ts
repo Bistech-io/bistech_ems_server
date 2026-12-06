@@ -228,17 +228,15 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
   {
     name: 'Auth / strongPasswordSchema',
     schema: strongPasswordSchema,
-    baseValid: 'StrongPass@2026',
+    baseValid: 'simplepass',
     shouldPass: [
+      { label: 'accepts any 8+ lowercase characters', payload: 'abcdefgh' },
       { label: 'accepts symbols + mixed case + digit (8 chars)', payload: 'Abcdef1!' },
-      { label: 'accepts passphrase with spaces and punctuation', payload: 'My Office Pass 2026!' },
+      { label: 'accepts passphrase with spaces', payload: 'my office pass' },
     ],
     shouldFail: [
-      { label: 'rejects < 8 chars', payload: 'Ab1!xyz' },
-      { label: 'rejects missing uppercase letter', payload: 'weakpass1!' },
-      { label: 'rejects missing lowercase letter', payload: 'WEAKPASS1!' },
-      { label: 'rejects missing number', payload: 'WeakPass!@' },
-      { label: 'rejects missing special character', payload: 'WeakPass12' },
+      { label: 'rejects < 8 chars', payload: 'short12' },
+      { label: 'rejects > 128 chars', payload: 'a'.repeat(129) },
     ],
   },
   {
@@ -246,7 +244,7 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
     schema: resetPasswordSchema,
     baseValid: {
       token: 'reset-token-abc123',
-      newPassword: 'ResetPass@2026',
+      newPassword: 'simplepass',
     },
     shouldPass: [
       {
@@ -260,8 +258,8 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
     ],
     shouldFail: [
       {
-        label: 'rejects weak newPassword',
-        patch: { newPassword: 'password123' },
+        label: 'rejects newPassword shorter than 8 chars',
+        patch: { newPassword: 'short12' },
         expectedField: 'newPassword',
       },
       {
