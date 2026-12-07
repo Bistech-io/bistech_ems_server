@@ -107,7 +107,7 @@ export function evaluateCheckInPunctuality(
   checkInInstant: Date,
   timezone: string,
   settings: OrgAttendanceSettings,
-  joiningDateIso?: string,
+  isFirstCheckIn = false,
 ): { workDate: string; status: 'present' | 'late' | 'first_day'; lateMinutes: number } {
   const { dateStr, minutesSinceMidnight } = getOrgZonedParts(checkInInstant, timezone);
   const cutoffMinutes = parseTimeToMinutes(settings.workStart) + settings.graceMinutes;
@@ -116,7 +116,7 @@ export function evaluateCheckInPunctuality(
     return { workDate: dateStr, status: 'present', lateMinutes: 0 };
   }
 
-  if (joiningDateIso && dateStr === joiningDateIso) {
+  if (isFirstCheckIn) {
     return { workDate: dateStr, status: 'first_day', lateMinutes: 0 };
   }
 

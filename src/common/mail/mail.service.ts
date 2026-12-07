@@ -1,5 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { Resend } from 'resend';
+import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
+import nodemailer from 'nodemailer';
 
 export interface SendPasswordResetEmailParams {
   to: string;
@@ -15,8 +15,21 @@ export interface SendPasswordResetOtpEmailParams {
 }
 
 @Injectable()
-export class MailService {
+export class MailService implements OnModuleInit {
   private readonly logger = new Logger(MailService.name);
+
+  onModuleInit(): void {
+    const isStrictProd =
+      process.env.NODE_ENV === 'production' && process.env.SKIP_ENV_VALIDATION !== 'true';
+    if (!isStrictProd) return;
+
+    const { missing } = this.getSmtpConfig();
+    if (missing.length > 0) {
+      this.logger.warn(
+        `Gmail SMTP credentials incomplete in production (${missing.join(', ')} missing); OTP email delivery will fail fast with 503.`,
+      );
+    }
+  }
 
   private cleanEnv(value?: string): string {
     return (value ?? '').trim().replace(/^['"]|['"]$/g, '').trim();
@@ -34,9 +47,17 @@ export class MailService {
     return `${this.getFrontendUrl()}/reset-password?token=${encodeURIComponent(rawToken)}`;
   }
 
-  private getResendApiKey(): string | null {
-    const key = this.cleanEnv(process.env.RESEND_API_KEY);
-    return key ? key : null;
+  private getSmtpConfig(): {
+    smtpUser: string;
+    smtpPass: string;
+    missing: string[];
+  } {
+    const smtpUser = this.cleanEnv(process.env.SMTP_USER);
+    const smtpPass = this.cleanEnv(process.env.SMTP_PASS).replace(/\s+/g, '');
+    const missing: string[] = [];
+    if (!smtpUser) missing.push('SMTP_USER');
+    if (!smtpPass) missing.push('SMTP_PASS');
+    return { smtpUser, smtpPass, missing };
   }
 
   private escapeHtml(input: string): string {
@@ -48,6 +69,24 @@ export class MailService {
       .replace(/'/g, '&#39;');
   }
 
+  private formatSmtpError(err: unknown): string {
+    if (err && typeof err === 'object') {
+      const record = err as { code?: unknown; responseCode?: unknown; message?: unknown };
+      const code =
+        typeof record.code === 'string' && record.code
+          ? record.code
+          : typeof record.responseCode === 'number'
+            ? String(record.responseCode)
+            : '';
+      const message =
+        typeof record.message === 'string' && record.message
+          ? record.message
+          : 'SMTP transport rejected the message';
+      return code ? `SMTP email failed (${code}): ${message}` : `SMTP email failed: ${message}`;
+    }
+    return 'SMTP email failed: Unexpected transport error';
+  }
+
   private async dispatchEmail(params: {
     to: string;
     subject: string;
@@ -55,11 +94,11 @@ export class MailService {
     html: string;
     devFallbackLog: string;
   }): Promise<void> {
-    const apiKey = this.getResendApiKey();
+    const { smtpUser, smtpPass, missing } = this.getSmtpConfig();
 
-    if (!apiKey) {
+    if (missing.length > 0) {
       if (process.env.NODE_ENV === 'production') {
-        throw new Error('Email delivery is not configured: RESEND_API_KEY is missing');
+        throw new Error(`Email delivery is not configured: missing ${missing.join(', ')}`);
       }
       if (process.env.NODE_ENV !== 'test') {
         this.logger.log(params.devFallbackLog);
@@ -67,26 +106,35 @@ export class MailService {
       return;
     }
 
-    const from =
-      this.cleanEnv(process.env.RESEND_FROM) ||
-      this.cleanEnv(process.env.MAIL_FROM) ||
-      'BisTech EMS <onboarding@resend.dev>';
+    const from = this.cleanEnv(process.env.MAIL_FROM) || `BisTech EMS <${smtpUser}>`;
 
-    const resend = new Resend(apiKey);
-    const { data, error } = await resend.emails.send({
-      from,
-      to: params.to,
-      subject: params.subject,
-      text: params.text,
-      html: params.html,
+    // Intentionally disable pooling (`pool` unset/false) for Vercel serverless execution.
+    const transporter = nodemailer.createTransport({
+      host: 'smtp.gmail.com',
+      port: 465,
+      secure: true,
+      auth: {
+        user: smtpUser,
+        pass: smtpPass,
+      },
     });
 
-    if (error) {
-      throw new Error(`Resend email failed (${error.name}): ${error.message}`);
-    }
+    try {
+      const info = await transporter.sendMail({
+        from,
+        to: params.to,
+        subject: params.subject,
+        text: params.text,
+        html: params.html,
+      });
 
-    if (data?.id) {
-      this.logger.log(`Email queued via Resend (id=${data.id})`);
+      if (info?.messageId) {
+        this.logger.log(`Email sent via Gmail SMTP (id=${info.messageId})`);
+      }
+    } catch (err) {
+      const formatted = this.formatSmtpError(err);
+      this.logger.error(formatted);
+      throw new Error(formatted);
     }
   }
 
@@ -121,7 +169,7 @@ export class MailService {
           <p style="font-size: 13px; color: #6b7280;">For your security, do not share this code with anyone. If you did not request this password reset, you can safely ignore this email.</p>
         </div>
       `.trim(),
-      devFallbackLog: `[Dev] RESEND_API_KEY not configured. Password reset OTP for ${params.to}: ${params.otp}`,
+      devFallbackLog: `[Dev] SMTP_USER/SMTP_PASS not configured. Password reset OTP for ${params.to}: ${params.otp}`,
     });
   }
 
@@ -155,7 +203,7 @@ export class MailService {
           <p style="font-size: 13px; color: #6b7280;">If you did not request this password reset, you can safely ignore this email.</p>
         </div>
       `.trim(),
-      devFallbackLog: `[Dev] RESEND_API_KEY not configured. Password reset link for ${params.to}: ${params.resetUrl}`,
+      devFallbackLog: `[Dev] SMTP_USER/SMTP_PASS not configured. Password reset link for ${params.to}: ${params.resetUrl}`,
     });
   }
 }

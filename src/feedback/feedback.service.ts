@@ -18,6 +18,25 @@ import type {
   UpdateFeedbackDto,
 } from './dto/feedback.dto.js';
 
+type MappedBoardPost = {
+  id: string;
+  organizationId: string;
+  isNotice: boolean;
+  kind: string;
+  category: string;
+  subject: string;
+  body: string;
+  status: string;
+  resolutionNote: string | null;
+  pinExpiresAt: string | null;
+  commentCount: number;
+  submitter: { id: string; displayName: string; email: string };
+  handler: { id: string; displayName: string } | null;
+  handledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 @Injectable()
 export class FeedbackService {
   constructor(private readonly prisma: PrismaService) {}
@@ -35,10 +54,54 @@ export class FeedbackService {
     );
   }
 
-  private mapItem(item: {
+  private async purgeExpiredNotices(organizationId: string, now: Date = new Date()): Promise<void> {
+    await this.prisma.boardNotice.deleteMany({
+      where: {
+        organizationId,
+        pinExpiresAt: { lte: now },
+      },
+    });
+  }
+
+  private mapNotice(item: {
     id: string;
     organizationId: string;
-    isNotice?: boolean;
+    category: string;
+    subject: string;
+    body: string;
+    status: string;
+    resolutionNote: string | null;
+    pinExpiresAt?: Date | null;
+    handledAt: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+    submitter: { id: string; displayName: string; email: string };
+    handler: { id: string; displayName: string } | null;
+    _count?: { stickyNotes: number };
+  }): MappedBoardPost {
+    return {
+      id: item.id,
+      organizationId: item.organizationId,
+      isNotice: true,
+      kind: 'suggestion',
+      category: item.category,
+      subject: item.subject,
+      body: item.body,
+      status: item.status,
+      resolutionNote: item.resolutionNote,
+      pinExpiresAt: item.pinExpiresAt ? item.pinExpiresAt.toISOString() : null,
+      commentCount: item._count?.stickyNotes ?? 0,
+      submitter: item.submitter,
+      handler: item.handler,
+      handledAt: item.handledAt ? item.handledAt.toISOString() : null,
+      createdAt: item.createdAt.toISOString(),
+      updatedAt: item.updatedAt.toISOString(),
+    };
+  }
+
+  private mapOpinion(item: {
+    id: string;
+    organizationId: string;
     kind: string;
     category: string;
     subject: string;
@@ -50,25 +113,95 @@ export class FeedbackService {
     updatedAt: Date;
     submitter: { id: string; displayName: string; email: string };
     handler: { id: string; displayName: string } | null;
-    _count?: { comments: number };
-  }) {
+    _count?: { stickyNotes: number };
+  }): MappedBoardPost {
     return {
       id: item.id,
       organizationId: item.organizationId,
-      isNotice: Boolean(item.isNotice),
+      isNotice: false,
       kind: item.kind,
       category: item.category,
       subject: item.subject,
       body: item.body,
       status: item.status,
       resolutionNote: item.resolutionNote,
-      commentCount: item._count?.comments ?? 0,
+      pinExpiresAt: null,
+      commentCount: item._count?.stickyNotes ?? 0,
       submitter: item.submitter,
       handler: item.handler,
       handledAt: item.handledAt ? item.handledAt.toISOString() : null,
       createdAt: item.createdAt.toISOString(),
       updatedAt: item.updatedAt.toISOString(),
     };
+  }
+
+  private mapStickyNote(note: {
+    id: string;
+    noticeId: string | null;
+    opinionId: string | null;
+    body: string;
+    createdAt: Date;
+    updatedAt: Date;
+    author: { id: string; displayName: string; email: string };
+  }) {
+    const parentId = note.noticeId ?? note.opinionId ?? '';
+    return {
+      id: note.id,
+      feedbackId: parentId,
+      noticeId: note.noticeId,
+      opinionId: note.opinionId,
+      body: note.body,
+      author: note.author,
+      createdAt: note.createdAt.toISOString(),
+      updatedAt: note.updatedAt.toISOString(),
+    };
+  }
+
+  private async resolveBoardParent(
+    organizationId: string,
+    postId: string,
+    tx?: Pick<PrismaService, 'boardNotice' | 'boardOpinion'>,
+  ): Promise<
+    | { type: 'notice'; id: string; submittedBy: string; pinExpiresAt: Date | null }
+    | { type: 'opinion'; id: string; submittedBy: string; kind: string }
+    | null
+  > {
+    const db = tx ?? this.prisma;
+    const now = new Date();
+
+    const notice = await db.boardNotice.findFirst({
+      where: { id: postId, organizationId },
+      select: { id: true, submittedBy: true, pinExpiresAt: true },
+    });
+
+    if (notice) {
+      if (notice.pinExpiresAt && notice.pinExpiresAt <= now) {
+        await db.boardNotice.delete({ where: { id: notice.id } });
+        return null;
+      }
+      return {
+        type: 'notice',
+        id: notice.id,
+        submittedBy: notice.submittedBy,
+        pinExpiresAt: notice.pinExpiresAt,
+      };
+    }
+
+    const opinion = await db.boardOpinion.findFirst({
+      where: { id: postId, organizationId },
+      select: { id: true, submittedBy: true, kind: true },
+    });
+
+    if (opinion) {
+      return {
+        type: 'opinion',
+        id: opinion.id,
+        submittedBy: opinion.submittedBy,
+        kind: opinion.kind,
+      };
+    }
+
+    return null;
   }
 
   async createFeedback(
@@ -109,41 +242,81 @@ export class FeedbackService {
       }
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      const created = await tx.feedbackItem.create({
-        data: {
-          organizationId: orgId,
-          submittedBy: caller.userId,
-          isNotice,
-          kind: dto.kind ?? 'suggestion',
-          category: dto.category,
-          subject: dto.subject,
-          body: dto.body,
-          status: 'open',
-        },
-        include: {
-          submitter: { select: { id: true, displayName: true, email: true } },
-          handler: { select: { id: true, displayName: true } },
-          _count: { select: { comments: true } },
-        },
-      });
+    const pinExpiresAtDate =
+      isNotice && dto.pinExpiresAt ? new Date(dto.pinExpiresAt) : null;
 
-      await tx.auditLog.create({
-        data: {
-          organizationId: orgId,
-          actorUserId: caller.userId,
-          action: isNotice ? 'board.notice_posted' : 'feedback.submitted',
-          entityType: 'feedback_item',
-          entityId: created.id,
-          metadata: {
-            isNotice,
+    return this.prisma.$transaction(async (tx) => {
+      let responseData: MappedBoardPost;
+
+      if (isNotice) {
+        const created = await tx.boardNotice.create({
+          data: {
+            organizationId: orgId,
+            submittedBy: caller.userId,
+            category: dto.category,
+            subject: dto.subject,
+            body: dto.body,
+            status: 'open',
+            pinExpiresAt: pinExpiresAtDate,
+          },
+          include: {
+            submitter: { select: { id: true, displayName: true, email: true } },
+            handler: { select: { id: true, displayName: true } },
+            _count: { select: { stickyNotes: true } },
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            organizationId: orgId,
+            actorUserId: caller.userId,
+            action: 'board.notice_posted',
+            entityType: 'board_notice',
+            entityId: created.id,
+            metadata: {
+              isNotice: true,
+              category: dto.category,
+              pinExpiresAt: pinExpiresAtDate ? pinExpiresAtDate.toISOString() : null,
+            },
+          },
+        });
+
+        responseData = this.mapNotice(created);
+      } else {
+        const created = await tx.boardOpinion.create({
+          data: {
+            organizationId: orgId,
+            submittedBy: caller.userId,
             kind: dto.kind ?? 'suggestion',
             category: dto.category,
+            subject: dto.subject,
+            body: dto.body,
+            status: 'open',
           },
-        },
-      });
+          include: {
+            submitter: { select: { id: true, displayName: true, email: true } },
+            handler: { select: { id: true, displayName: true } },
+            _count: { select: { stickyNotes: true } },
+          },
+        });
 
-      const responseData = this.mapItem(created);
+        await tx.auditLog.create({
+          data: {
+            organizationId: orgId,
+            actorUserId: caller.userId,
+            action: 'feedback.submitted',
+            entityType: 'board_opinion',
+            entityId: created.id,
+            metadata: {
+              isNotice: false,
+              kind: dto.kind ?? 'suggestion',
+              category: dto.category,
+            },
+          },
+        });
+
+        responseData = this.mapOpinion(created);
+      }
 
       if (idempotencyKey) {
         const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
@@ -166,9 +339,24 @@ export class FeedbackService {
 
   async listFeedback(caller: AuthenticatedUser, query: ListFeedbackQueryDto) {
     const orgId = caller.organizationId;
-    const where = {
+    const now = new Date();
+
+    // Permanently remove any pinned notices whose timeout has elapsed
+    await this.purgeExpiredNotices(orgId, now);
+
+    const includeNotices =
+      query.isNotice !== false && (!query.kind || query.kind === 'suggestion');
+    const includeOpinions = query.isNotice !== true;
+
+    const noticeWhere = {
       organizationId: orgId,
-      ...(query.isNotice !== undefined ? { isNotice: query.isNotice } : {}),
+      ...(query.category ? { category: query.category } : {}),
+      ...(query.status ? { status: query.status } : {}),
+      OR: [{ pinExpiresAt: null }, { pinExpiresAt: { gt: now } }],
+    };
+
+    const opinionWhere = {
+      organizationId: orgId,
       ...(query.kind ? { kind: query.kind } : {}),
       ...(query.category ? { category: query.category } : {}),
       ...(query.status ? { status: query.status } : {}),
@@ -176,23 +364,50 @@ export class FeedbackService {
 
     const skip = (query.page - 1) * query.limit;
 
-    const [total, rows] = await Promise.all([
-      this.prisma.feedbackItem.count({ where }),
-      this.prisma.feedbackItem.findMany({
-        where,
+    const [noticeCount, opinionCount] = await Promise.all([
+      includeNotices ? this.prisma.boardNotice.count({ where: noticeWhere }) : 0,
+      includeOpinions ? this.prisma.boardOpinion.count({ where: opinionWhere }) : 0,
+    ]);
+
+    const total = noticeCount + opinionCount;
+    const items: MappedBoardPost[] = [];
+
+    // Notices are always ordered first (isNotice DESC, createdAt DESC), followed by opinions
+    const noticeTake = Math.max(0, Math.min(query.limit, noticeCount - skip));
+    if (includeNotices && noticeTake > 0) {
+      const noticeRows = await this.prisma.boardNotice.findMany({
+        where: noticeWhere,
         skip,
-        take: query.limit,
-        orderBy: [{ isNotice: 'desc' }, { createdAt: 'desc' }],
+        take: noticeTake,
+        orderBy: { createdAt: 'desc' },
         include: {
           submitter: { select: { id: true, displayName: true, email: true } },
           handler: { select: { id: true, displayName: true } },
-          _count: { select: { comments: true } },
+          _count: { select: { stickyNotes: true } },
         },
-      }),
-    ]);
+      });
+      items.push(...noticeRows.map((row) => this.mapNotice(row)));
+    }
+
+    const remaining = query.limit - items.length;
+    if (includeOpinions && remaining > 0) {
+      const opinionSkip = Math.max(0, skip - noticeCount);
+      const opinionRows = await this.prisma.boardOpinion.findMany({
+        where: opinionWhere,
+        skip: opinionSkip,
+        take: remaining,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          submitter: { select: { id: true, displayName: true, email: true } },
+          handler: { select: { id: true, displayName: true } },
+          _count: { select: { stickyNotes: true } },
+        },
+      });
+      items.push(...opinionRows.map((row) => this.mapOpinion(row)));
+    }
 
     return {
-      items: rows.map((row) => this.mapItem(row)),
+      items,
       meta: {
         page: query.page,
         limit: query.limit,
@@ -203,7 +418,8 @@ export class FeedbackService {
   }
 
   async getFeedbackById(id: string, caller: AuthenticatedUser) {
-    const item = await this.prisma.feedbackItem.findFirst({
+    const now = new Date();
+    const notice = await this.prisma.boardNotice.findFirst({
       where: {
         id,
         organizationId: caller.organizationId,
@@ -211,18 +427,41 @@ export class FeedbackService {
       include: {
         submitter: { select: { id: true, displayName: true, email: true } },
         handler: { select: { id: true, displayName: true } },
-        _count: { select: { comments: true } },
+        _count: { select: { stickyNotes: true } },
       },
     });
 
-    if (!item) {
+    if (notice) {
+      if (notice.pinExpiresAt && notice.pinExpiresAt <= now) {
+        await this.prisma.boardNotice.delete({ where: { id: notice.id } });
+        throw new NotFoundException({
+          code: 'NOT_FOUND',
+          message: 'Notice has expired and been removed',
+        });
+      }
+      return this.mapNotice(notice);
+    }
+
+    const opinion = await this.prisma.boardOpinion.findFirst({
+      where: {
+        id,
+        organizationId: caller.organizationId,
+      },
+      include: {
+        submitter: { select: { id: true, displayName: true, email: true } },
+        handler: { select: { id: true, displayName: true } },
+        _count: { select: { stickyNotes: true } },
+      },
+    });
+
+    if (!opinion) {
       throw new NotFoundException({
         code: 'NOT_FOUND',
         message: 'Issue or suggestion not found',
       });
     }
 
-    return this.mapItem(item);
+    return this.mapOpinion(opinion);
   }
 
   async updateFeedback(
@@ -242,33 +481,56 @@ export class FeedbackService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      const existing = await tx.feedbackItem.findFirst({
-        where: {
-          id,
-          organizationId: caller.organizationId,
-        },
-      });
+      const parent = await this.resolveBoardParent(caller.organizationId, id, tx);
 
-      if (!existing) {
+      if (!parent) {
         throw new NotFoundException({
           code: 'NOT_FOUND',
           message: 'Issue or suggestion not found',
         });
       }
 
-      const updated = await tx.feedbackItem.update({
-        where: { id: existing.id },
-        data: {
-          ...(dto.status !== undefined ? { status: dto.status } : {}),
-          ...(dto.resolutionNote !== undefined
-            ? { resolutionNote: dto.resolutionNote }
-            : {}),
-          handledBy: caller.userId,
-          handledAt: new Date(),
-        },
+      const updateData = {
+        ...(dto.status !== undefined ? { status: dto.status } : {}),
+        ...(dto.resolutionNote !== undefined
+          ? { resolutionNote: dto.resolutionNote }
+          : {}),
+        handledBy: caller.userId,
+        handledAt: new Date(),
+      };
+
+      if (parent.type === 'notice') {
+        const updated = await tx.boardNotice.update({
+          where: { id: parent.id },
+          data: updateData,
+          include: {
+            submitter: { select: { id: true, displayName: true, email: true } },
+            handler: { select: { id: true, displayName: true } },
+            _count: { select: { stickyNotes: true } },
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            organizationId: caller.organizationId,
+            actorUserId: caller.userId,
+            action: 'board.notice_updated',
+            entityType: 'board_notice',
+            entityId: updated.id,
+            metadata: { status: updated.status },
+          },
+        });
+
+        return this.mapNotice(updated);
+      }
+
+      const updated = await tx.boardOpinion.update({
+        where: { id: parent.id },
+        data: updateData,
         include: {
           submitter: { select: { id: true, displayName: true, email: true } },
           handler: { select: { id: true, displayName: true } },
+          _count: { select: { stickyNotes: true } },
         },
       });
 
@@ -277,15 +539,13 @@ export class FeedbackService {
           organizationId: caller.organizationId,
           actorUserId: caller.userId,
           action: 'feedback.updated',
-          entityType: 'feedback_item',
+          entityType: 'board_opinion',
           entityId: updated.id,
-          metadata: {
-            status: updated.status,
-          },
+          metadata: { status: updated.status },
         },
       });
 
-      return this.mapItem(updated);
+      return this.mapOpinion(updated);
     });
   }
 
@@ -293,21 +553,16 @@ export class FeedbackService {
     const canManageFeedback = hasPermission(caller, 'feedback.manage', 'org');
 
     return this.prisma.$transaction(async (tx) => {
-      const existing = await tx.feedbackItem.findFirst({
-        where: {
-          id,
-          organizationId: caller.organizationId,
-        },
-      });
+      const parent = await this.resolveBoardParent(caller.organizationId, id, tx);
 
-      if (!existing) {
+      if (!parent) {
         throw new NotFoundException({
           code: 'NOT_FOUND',
           message: 'Issue or suggestion not found',
         });
       }
 
-      const isCreator = existing.submittedBy === caller.userId;
+      const isCreator = parent.submittedBy === caller.userId;
       if (!isCreator && !canManageFeedback) {
         throw new ForbiddenException({
           code: 'FORBIDDEN',
@@ -316,44 +571,37 @@ export class FeedbackService {
         });
       }
 
-      await tx.feedbackItem.delete({
-        where: { id: existing.id },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          organizationId: caller.organizationId,
-          actorUserId: caller.userId,
-          action: 'feedback.deleted',
-          entityType: 'feedback_item',
-          entityId: existing.id,
-          metadata: {
-            kind: existing.kind,
-            submittedBy: existing.submittedBy,
+      if (parent.type === 'notice') {
+        await tx.boardNotice.delete({ where: { id: parent.id } });
+        await tx.auditLog.create({
+          data: {
+            organizationId: caller.organizationId,
+            actorUserId: caller.userId,
+            action: 'board.notice_deleted',
+            entityType: 'board_notice',
+            entityId: parent.id,
+            metadata: { submittedBy: parent.submittedBy },
           },
-        },
-      });
+        });
+      } else {
+        await tx.boardOpinion.delete({ where: { id: parent.id } });
+        await tx.auditLog.create({
+          data: {
+            organizationId: caller.organizationId,
+            actorUserId: caller.userId,
+            action: 'feedback.deleted',
+            entityType: 'board_opinion',
+            entityId: parent.id,
+            metadata: {
+              kind: parent.kind,
+              submittedBy: parent.submittedBy,
+            },
+          },
+        });
+      }
 
-      return { id: existing.id };
+      return { id: parent.id };
     });
-  }
-
-  private mapComment(comment: {
-    id: string;
-    feedbackId: string;
-    body: string;
-    createdAt: Date;
-    updatedAt: Date;
-    author: { id: string; displayName: string; email: string };
-  }) {
-    return {
-      id: comment.id,
-      feedbackId: comment.feedbackId,
-      body: comment.body,
-      author: comment.author,
-      createdAt: comment.createdAt.toISOString(),
-      updatedAt: comment.updatedAt.toISOString(),
-    };
   }
 
   async listComments(
@@ -361,30 +609,24 @@ export class FeedbackService {
     caller: AuthenticatedUser,
     query: ListFeedbackCommentsQueryDto,
   ) {
-    const feedback = await this.prisma.feedbackItem.findFirst({
-      where: {
-        id: feedbackId,
-        organizationId: caller.organizationId,
-      },
-      select: { id: true },
-    });
+    const parent = await this.resolveBoardParent(caller.organizationId, feedbackId);
 
-    if (!feedback) {
+    if (!parent) {
       throw new NotFoundException({
         code: 'NOT_FOUND',
         message: 'Issue or suggestion not found',
       });
     }
 
-    const where = {
-      organizationId: caller.organizationId,
-      feedbackId: feedback.id,
-    };
+    const where =
+      parent.type === 'notice'
+        ? { organizationId: caller.organizationId, noticeId: parent.id }
+        : { organizationId: caller.organizationId, opinionId: parent.id };
     const skip = (query.page - 1) * query.limit;
 
     const [total, rows] = await Promise.all([
-      this.prisma.feedbackComment.count({ where }),
-      this.prisma.feedbackComment.findMany({
+      this.prisma.boardStickyNote.count({ where }),
+      this.prisma.boardStickyNote.findMany({
         where,
         skip,
         take: query.limit,
@@ -396,7 +638,7 @@ export class FeedbackService {
     ]);
 
     return {
-      items: rows.map((row) => this.mapComment(row)),
+      items: rows.map((row) => this.mapStickyNote(row)),
       meta: {
         page: query.page,
         limit: query.limit,
@@ -412,25 +654,21 @@ export class FeedbackService {
     caller: AuthenticatedUser,
   ) {
     return this.prisma.$transaction(async (tx) => {
-      const feedback = await tx.feedbackItem.findFirst({
-        where: {
-          id: feedbackId,
-          organizationId: caller.organizationId,
-        },
-        select: { id: true },
-      });
+      const parent = await this.resolveBoardParent(caller.organizationId, feedbackId, tx);
 
-      if (!feedback) {
+      if (!parent) {
         throw new NotFoundException({
           code: 'NOT_FOUND',
           message: 'Issue or suggestion not found',
         });
       }
 
-      const comment = await tx.feedbackComment.create({
+      const note = await tx.boardStickyNote.create({
         data: {
           organizationId: caller.organizationId,
-          feedbackId: feedback.id,
+          ...(parent.type === 'notice'
+            ? { noticeId: parent.id }
+            : { opinionId: parent.id }),
           authorUserId: caller.userId,
           body: dto.body,
         },
@@ -444,13 +682,16 @@ export class FeedbackService {
           organizationId: caller.organizationId,
           actorUserId: caller.userId,
           action: 'feedback.commented',
-          entityType: 'feedback_comment',
-          entityId: comment.id,
-          metadata: { feedbackId: feedback.id },
+          entityType: 'board_sticky_note',
+          entityId: note.id,
+          metadata: {
+            parentType: parent.type,
+            feedbackId: parent.id,
+          },
         },
       });
 
-      return this.mapComment(comment);
+      return this.mapStickyNote(note);
     });
   }
 
@@ -465,11 +706,11 @@ export class FeedbackService {
       hasPermission(caller, 'feedback.manage', 'org');
 
     return this.prisma.$transaction(async (tx) => {
-      const existing = await tx.feedbackComment.findFirst({
+      const existing = await tx.boardStickyNote.findFirst({
         where: {
           id: commentId,
-          feedbackId,
           organizationId: caller.organizationId,
+          OR: [{ noticeId: feedbackId }, { opinionId: feedbackId }],
         },
       });
 
@@ -488,7 +729,7 @@ export class FeedbackService {
         });
       }
 
-      const updated = await tx.feedbackComment.update({
+      const updated = await tx.boardStickyNote.update({
         where: { id: existing.id },
         data: { body: dto.body },
         include: {
@@ -501,13 +742,13 @@ export class FeedbackService {
           organizationId: caller.organizationId,
           actorUserId: caller.userId,
           action: 'feedback.comment_updated',
-          entityType: 'feedback_comment',
+          entityType: 'board_sticky_note',
           entityId: updated.id,
           metadata: { feedbackId },
         },
       });
 
-      return this.mapComment(updated);
+      return this.mapStickyNote(updated);
     });
   }
 
@@ -519,11 +760,11 @@ export class FeedbackService {
     const canManageFeedback = hasPermission(caller, 'feedback.manage', 'org');
 
     return this.prisma.$transaction(async (tx) => {
-      const existing = await tx.feedbackComment.findFirst({
+      const existing = await tx.boardStickyNote.findFirst({
         where: {
           id: commentId,
-          feedbackId,
           organizationId: caller.organizationId,
+          OR: [{ noticeId: feedbackId }, { opinionId: feedbackId }],
         },
       });
 
@@ -543,7 +784,7 @@ export class FeedbackService {
         });
       }
 
-      await tx.feedbackComment.delete({
+      await tx.boardStickyNote.delete({
         where: { id: existing.id },
       });
 
@@ -552,7 +793,7 @@ export class FeedbackService {
           organizationId: caller.organizationId,
           actorUserId: caller.userId,
           action: 'feedback.comment_deleted',
-          entityType: 'feedback_comment',
+          entityType: 'board_sticky_note',
           entityId: existing.id,
           metadata: { feedbackId, authorUserId: existing.authorUserId },
         },

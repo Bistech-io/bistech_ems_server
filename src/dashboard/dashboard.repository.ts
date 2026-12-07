@@ -179,7 +179,7 @@ export class DashboardRepository {
     organizationId: string,
     userId: string,
   ): Promise<number> {
-    return this.prisma.feedbackItem.count({
+    return this.prisma.boardOpinion.count({
       where: {
         organizationId,
         submittedBy: userId,
@@ -353,7 +353,7 @@ export class DashboardRepository {
   }
 
   async countOrgOpenFeedback(organizationId: string): Promise<number> {
-    return this.prisma.feedbackItem.count({
+    return this.prisma.boardOpinion.count({
       where: {
         organizationId,
         status: { in: ['open', 'in_review'] },
@@ -422,14 +422,14 @@ export class DashboardRepository {
     organizationId: string,
   ): Promise<{ issues: number; suggestions: number }> {
     const [issues, suggestions] = await Promise.all([
-      this.prisma.feedbackItem.count({
+      this.prisma.boardOpinion.count({
         where: {
           organizationId,
           kind: 'issue',
           status: { in: ['open', 'in_review'] },
         },
       }),
-      this.prisma.feedbackItem.count({
+      this.prisma.boardOpinion.count({
         where: {
           organizationId,
           kind: 'suggestion',
