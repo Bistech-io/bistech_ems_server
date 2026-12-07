@@ -464,4 +464,24 @@ describe('AttendanceService', () => {
     );
     expect(outsideBoard.networkStatus).toEqual({ isRestricted: true, isAllowed: false });
   });
+
+  it('marks very first check-in after cutoff as first_day and subsequent late check-ins as late', async () => {
+    const lateInstant = new Date('2026-11-18T03:27:00Z'); // 09:27 Asia/Dhaka (12m after 09:15 cutoff)
+
+    const firstRepo = createMockRepo({
+      findFirstCheckInDate: vi.fn().mockResolvedValue(null),
+    });
+    const firstService = new AttendanceService(firstRepo);
+    const firstRecord = await firstService.checkIn(ORG_ID, USER_ID, {}, lateInstant);
+    expect(firstRecord.status).toBe('first_day');
+    expect(firstRecord.lateMinutes).toBe(0);
+
+    const repeatRepo = createMockRepo({
+      findFirstCheckInDate: vi.fn().mockResolvedValue(new Date('2026-11-10T00:00:00Z')),
+    });
+    const repeatService = new AttendanceService(repeatRepo);
+    const repeatRecord = await repeatService.checkIn(ORG_ID, USER_ID, {}, lateInstant);
+    expect(repeatRecord.status).toBe('late');
+    expect(repeatRecord.lateMinutes).toBe(12);
+  });
 });

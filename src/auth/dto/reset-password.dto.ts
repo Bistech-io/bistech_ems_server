@@ -33,11 +33,7 @@ export type VerifyOtpDto = z.infer<typeof verifyOtpSchema>;
 export const strongPasswordSchema = z
   .string()
   .min(8, 'Password must be at least 8 characters')
-  .max(128, 'Password cannot exceed 128 characters')
-  .regex(/[a-z]/, 'Password must include at least one lowercase letter')
-  .regex(/[A-Z]/, 'Password must include at least one uppercase letter')
-  .regex(/[0-9]/, 'Password must include at least one number')
-  .regex(/[^A-Za-z0-9]/, 'Password must include at least one special character');
+  .max(128, 'Password cannot exceed 128 characters');
 
 export const resetPasswordSchema = z
   .object({

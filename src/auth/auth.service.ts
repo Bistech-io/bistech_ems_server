@@ -1056,18 +1056,10 @@ export class AuthService {
   }
 
   private validatePasswordStrength(password: string) {
-    if (
-      password.length < 8 ||
-      password.length > 128 ||
-      !/[a-z]/.test(password) ||
-      !/[A-Z]/.test(password) ||
-      !/[0-9]/.test(password) ||
-      !/[^A-Za-z0-9]/.test(password)
-    ) {
+    if (password.length < 8 || password.length > 128) {
       throw new BadRequestException({
         code: 'VALIDATION_ERROR',
-        message:
-          'Password must be 8–128 characters and include uppercase, lowercase, a number, and a special character',
+        message: 'Password must be at least 8 characters (up to 128 characters)',
       });
     }
   }
