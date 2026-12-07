@@ -13,6 +13,7 @@ import {
   evaluateCheckInPunctuality,
   getMonthStartIso,
   getOrgZonedParts,
+  isOrgWeekendDate,
   normalizeOrgSettings,
   toIsoDateString,
   type StoredAttendanceRow,
@@ -71,6 +72,14 @@ export class AttendanceService {
     }
 
     const settings = normalizeOrgSettings(context.settings);
+    const { dateStr: todayWorkDate } = getOrgZonedParts(now, context.timezone);
+    if (isOrgWeekendDate(todayWorkDate, settings)) {
+      throw new ForbiddenException({
+        code: 'WEEKEND_CHECK_IN_DISABLED',
+        message: 'Check-in is disabled on weekends.',
+      });
+    }
+
     const priorCheckIn = await this.attendanceRepo.findFirstCheckInDate(
       organizationId,
       context.employeeId,
@@ -165,7 +174,14 @@ export class AttendanceService {
       });
     }
 
+    const settings = normalizeOrgSettings(context.settings);
     const { dateStr: workDate } = getOrgZonedParts(now, context.timezone);
+    if (isOrgWeekendDate(workDate, settings)) {
+      throw new ForbiddenException({
+        code: 'WEEKEND_CHECK_OUT_DISABLED',
+        message: 'Check-out is disabled on weekends.',
+      });
+    }
     const existing = await this.attendanceRepo.findRecordByDate(
       organizationId,
       context.employeeId,
