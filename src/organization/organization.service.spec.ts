@@ -78,6 +78,7 @@ describe('OrganizationService', () => {
         graceMinutes: 15,
         workEnd: '18:30',
         weekendDays: [5, 6],
+        dayOverrides: {},
         timezone: 'Asia/Dhaka',
         name: 'BisTech',
         slug: 'bistech',
@@ -410,6 +411,50 @@ describe('OrganizationService', () => {
       ).rejects.toThrow(BadRequestException);
 
       expect(mockPrisma.organization.update).not.toHaveBeenCalled();
+    });
+
+    it('supports toggling weekend to working day and working day to weekend via dayOverrides', async () => {
+      mockPrisma.organization.findUnique.mockResolvedValue(mockOrg);
+      mockPrisma.organization.update.mockResolvedValue({
+        ...mockOrg,
+        settings: {
+          ...mockOrg.settings,
+          dayOverrides: {
+            '2026-12-11': 'working', // Friday (default weekend) -> working
+            '2026-12-16': 'weekend', // Wednesday (default working) -> weekend
+          },
+        },
+      });
+
+      const result = await service.updateSettings(
+        'org-uuid-1',
+        {
+          dayOverrides: {
+            '2026-12-11': 'working',
+            '2026-12-16': 'weekend',
+            '2026-12-12': 'weekend', // Saturday already weekend by default -> pruned
+          },
+        },
+        adminCaller,
+      );
+
+      expect(result.dayOverrides).toEqual({
+        '2026-12-11': 'working',
+        '2026-12-16': 'weekend',
+      });
+
+      expect(mockPrisma.organization.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            settings: expect.objectContaining({
+              dayOverrides: {
+                '2026-12-11': 'working',
+                '2026-12-16': 'weekend',
+              },
+            }),
+          }),
+        }),
+      );
     });
   });
 });

@@ -11,6 +11,7 @@ export interface OrgAttendanceSettings {
   graceMinutes: number;
   workEnd: string;
   weekendDays: number[];
+  dayOverrides?: Record<string, 'working' | 'weekend'>;
 }
 
 export interface StoredAttendanceRow {
@@ -52,7 +53,37 @@ export function normalizeOrgSettings(raw: unknown): OrgAttendanceSettings {
     ? obj.weekendDays.filter((d): d is number => typeof d === 'number' && d >= 0 && d <= 6)
     : DEFAULT_SETTINGS.weekendDays;
 
-  return { workStart, graceMinutes, workEnd, weekendDays };
+  const dayOverrides: Record<string, 'working' | 'weekend'> = {};
+  if (obj.dayOverrides && typeof obj.dayOverrides === 'object' && !Array.isArray(obj.dayOverrides)) {
+    for (const [key, val] of Object.entries(obj.dayOverrides as Record<string, unknown>)) {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(key) && (val === 'working' || val === 'weekend')) {
+        dayOverrides[key] = val;
+      }
+    }
+  }
+
+  return { workStart, graceMinutes, workEnd, weekendDays, dayOverrides };
+}
+
+export function isOrgWeekendDate(
+  isoDate: string,
+  settings: OrgAttendanceSettings,
+): boolean {
+  const override = settings.dayOverrides?.[isoDate];
+  if (override === 'weekend') return true;
+  if (override === 'working') return false;
+  const dow = new Date(`${isoDate}T00:00:00Z`).getUTCDay();
+  return settings.weekendDays.includes(dow);
+}
+
+export function isOrgWorkingDate(
+  isoDate: string,
+  settings: OrgAttendanceSettings,
+  holidayDates: Set<string>,
+): boolean {
+  if (isOrgWeekendDate(isoDate, settings)) return false;
+  if (holidayDates.has(isoDate)) return false;
+  return true;
 }
 
 export function getOrgZonedParts(
@@ -191,15 +222,10 @@ export function buildAttendanceBoard(input: BuildAttendanceBoardInput): {
   );
   const workEndMinutes = parseTimeToMinutes(input.settings.workEnd);
   const hasWorkDayEndedToday = nowMinutes >= workEndMinutes;
-  const weekendSet = new Set(input.settings.weekendDays);
   const effectiveFirstCheckInDate = resolveEffectiveFirstCheckInDate(input);
 
-  const isWorkingDay = (isoDate: string): boolean => {
-    const dow = new Date(`${isoDate}T00:00:00Z`).getUTCDay();
-    if (weekendSet.has(dow)) return false;
-    if (input.holidayDates.has(isoDate)) return false;
-    return true;
-  };
+  const isWorkingDay = (isoDate: string): boolean =>
+    isOrgWorkingDate(isoDate, input.settings, input.holidayDates);
 
   // Attendance & absence tracking starts from the employee's first check-in date, not joiningDate
   const isWithinTrackingWindow = (isoDate: string): boolean => {

@@ -198,4 +198,32 @@ describe('buildAttendanceBoard', () => {
       attendanceRatePercent: 100,
     });
   });
+
+  it('respects dayOverrides for working weekend days and off weekdays', () => {
+    // 2026-11-13 is Friday (default weekend), 2026-11-17 is Tuesday (default working day)
+    const board = buildAttendanceBoard({
+      now: new Date('2026-11-18T04:00:00Z'),
+      timezone: 'Asia/Dhaka',
+      settings: {
+        ...SETTINGS,
+        dayOverrides: {
+          '2026-11-13': 'working',
+          '2026-11-17': 'weekend',
+        },
+      },
+      from: '2026-11-13',
+      to: '2026-11-17',
+      joiningDate: '2026-11-01',
+      firstCheckInDate: '2026-11-01',
+      exitDate: null,
+      isEmployeeActive: true,
+      holidayDates: new Set(),
+      storedRows: [],
+      todayStoredRow: null,
+    });
+
+    const dates = board.records.map((r) => r.workDate);
+    expect(dates).toContain('2026-11-13'); // Friday overridden to working -> absent
+    expect(dates).not.toContain('2026-11-17'); // Tuesday overridden to weekend -> excluded
+  });
 });
