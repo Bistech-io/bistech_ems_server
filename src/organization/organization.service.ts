@@ -8,13 +8,17 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
-import type { UpdateOrganizationSettingsDto } from './dto/update-settings.dto.js';
+import type {
+  DayOverrideStatus,
+  UpdateOrganizationSettingsDto,
+} from './dto/update-settings.dto.js';
 
 export interface OrganizationSettingsData {
   workStart: string;
   graceMinutes: number;
   workEnd: string;
   weekendDays: number[];
+  dayOverrides: Record<string, DayOverrideStatus>;
   timezone: string;
   name: string;
   slug: string;
@@ -61,6 +65,43 @@ function extractIpsFromSettingsJson(settings: unknown): string[] {
   const raw = (settings as Record<string, unknown>).allowedOfficeIps;
   if (!Array.isArray(raw)) return [];
   return raw.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+}
+
+function normalizeDayOverrides(raw: unknown): Record<string, DayOverrideStatus> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, DayOverrideStatus> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(key) && (value === 'working' || value === 'weekend')) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+function mergeDayOverrides(
+  current: Record<string, DayOverrideStatus>,
+  incoming: Record<string, DayOverrideStatus | null> | undefined,
+  effectiveWeekendDays: number[],
+): Record<string, DayOverrideStatus> {
+  if (!incoming) return current;
+  const weekendSet = new Set(effectiveWeekendDays);
+  const next: Record<string, DayOverrideStatus> = { ...current };
+
+  for (const [dateKey, value] of Object.entries(incoming)) {
+    if (value === null) {
+      delete next[dateKey];
+      continue;
+    }
+    const dow = new Date(`${dateKey}T00:00:00Z`).getUTCDay();
+    const defaultStatus: DayOverrideStatus = weekendSet.has(dow) ? 'weekend' : 'working';
+    if (value === defaultStatus) {
+      delete next[dateKey];
+    } else {
+      next[dateKey] = value;
+    }
+  }
+
+  return next;
 }
 
 function resolveEffectiveOfficeIps(
@@ -148,6 +189,7 @@ export class OrganizationService {
       weekendDays: Array.isArray(rawSettings.weekendDays)
         ? (rawSettings.weekendDays as number[])
         : DEFAULT_SCHEDULE_SETTINGS.weekendDays,
+      dayOverrides: normalizeDayOverrides(rawSettings.dayOverrides),
       timezone: org.timezone,
       name: org.name,
       slug: org.slug,
@@ -181,12 +223,25 @@ export class OrganizationService {
 
     const currentSettings = (org.settings as Record<string, unknown>) || {};
     const currentAllowedIps = resolveEffectiveOfficeIps(org.allowedOfficeIps, org.settings);
+    const effectiveWeekendDays =
+      dto.weekendDays !== undefined
+        ? dto.weekendDays
+        : Array.isArray(currentSettings.weekendDays)
+          ? (currentSettings.weekendDays as number[])
+          : DEFAULT_SCHEDULE_SETTINGS.weekendDays;
+    const currentDayOverrides = normalizeDayOverrides(currentSettings.dayOverrides);
+    const mergedDayOverrides = mergeDayOverrides(
+      currentDayOverrides,
+      dto.dayOverrides,
+      effectiveWeekendDays,
+    );
     const updatedSettings = {
       ...currentSettings,
       ...(dto.workStart !== undefined ? { workStart: dto.workStart } : {}),
       ...(dto.graceMinutes !== undefined ? { graceMinutes: dto.graceMinutes } : {}),
       ...(dto.workEnd !== undefined ? { workEnd: dto.workEnd } : {}),
       ...(dto.weekendDays !== undefined ? { weekendDays: dto.weekendDays } : {}),
+      ...(dto.dayOverrides !== undefined ? { dayOverrides: mergedDayOverrides } : {}),
       ...(dto.allowedOfficeIps !== undefined
         ? { allowedOfficeIps: dto.allowedOfficeIps }
         : {}),
@@ -304,10 +359,20 @@ export class OrganizationService {
     });
 
     return {
-      workStart: updatedSettings.workStart as string,
-      graceMinutes: updatedSettings.graceMinutes as number,
-      workEnd: updatedSettings.workEnd as string,
-      weekendDays: updatedSettings.weekendDays as number[],
+      workStart:
+        typeof updatedSettings.workStart === 'string'
+          ? updatedSettings.workStart
+          : DEFAULT_SCHEDULE_SETTINGS.workStart,
+      graceMinutes:
+        typeof updatedSettings.graceMinutes === 'number'
+          ? updatedSettings.graceMinutes
+          : DEFAULT_SCHEDULE_SETTINGS.graceMinutes,
+      workEnd:
+        typeof updatedSettings.workEnd === 'string'
+          ? updatedSettings.workEnd
+          : DEFAULT_SCHEDULE_SETTINGS.workEnd,
+      weekendDays: effectiveWeekendDays,
+      dayOverrides: mergedDayOverrides,
       timezone: updatedOrg.timezone,
       name: updatedOrg.name,
       slug: updatedOrg.slug,

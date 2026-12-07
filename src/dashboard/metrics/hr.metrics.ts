@@ -2,6 +2,7 @@ import {
   buildAttendanceBoard,
   getMonthStartIso,
   getOrgZonedParts,
+  isOrgWorkingDate,
   normalizeOrgSettings,
   toIsoDateString,
   type StoredAttendanceRow,
@@ -82,10 +83,7 @@ export function computeHrDashboardMetrics(
   const currentMonthPrefix = todayDateStr.slice(0, 7);
   const dueSoonCutoff = addDaysIso(todayDateStr, 3);
   const holidaySet = new Set(input.holidayDates.map(toIsoDateString));
-  const weekendSet = new Set(settings.weekendDays);
-
-  const todayDow = new Date(`${todayDateStr}T00:00:00Z`).getUTCDay();
-  const isWorkingDayToday = !weekendSet.has(todayDow) && !holidaySet.has(todayDateStr);
+  const isWorkingDayToday = isOrgWorkingDate(todayDateStr, settings, holidaySet);
 
   // 1. Workforce & Department Summary
   let activeEmployees = 0;

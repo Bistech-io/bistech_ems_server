@@ -224,6 +224,29 @@ describe('OrganizationController', () => {
 
       expect(mockService.updateSettings).not.toHaveBeenCalled();
     });
+
+    it('validates and passes dayOverrides to service', async () => {
+      const updatedData = {
+        ...mockSettingsData,
+        dayOverrides: { '2026-12-07': 'weekend' as const },
+      };
+      mockService.updateSettings.mockResolvedValue(updatedData);
+
+      const response = await controller.updateSettings(
+        {
+          dayOverrides: { '2026-12-07': 'weekend' },
+        },
+        mockReq,
+      );
+
+      expect(mockService.updateSettings).toHaveBeenCalledWith(
+        'org-1',
+        { dayOverrides: { '2026-12-07': 'weekend' } },
+        mockReq.user,
+        '203.0.113.10',
+      );
+      expect(response.data).toEqual(updatedData);
+    });
   });
 });
 
