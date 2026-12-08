@@ -80,6 +80,7 @@ When a task depends on how the app behaves in production - an error users hit, a
 
 ### Honesty and verification
 - Run the ticket's tests and the full CI checks locally before opening a PR. Report real results; never claim a test passed if it was not run.
+- **ALWAYS verify before `dev -> main`:** Never merge or promote `dev` into `main` without first completing and passing all smoke tests (`smoke:api`, `smoke:validation`) and full test/build verification on `dev`.
 - If something cannot be verified (e.g. no network, missing credentials), say so in the PR.
 - State assumptions explicitly in the PR description (with Q-id where relevant).
 - When unsure, ask. Stopping to ask is always acceptable; guessing on security, data or permissions is not.
@@ -190,6 +191,24 @@ Agent: agent-1
 - CI must be green. The PR needs approval from someone other than the author.
 - Merge strategy: squash-merge with a Conventional Commit message, so history stays readable. The squash message must keep the `Refs`/`Closes` footer.
 - After merge: update `CLAIMS.md` to `done`, delete the branch, and ask the human before starting the next ticket.
+
+### Mandatory Pre-Main Promotion Gate (`dev -> main`)
+- **ALWAYS run full testing and live smoke verification before promoting `dev -> main`** to minimize production release risk:
+  1. Sync with `origin/dev` and run all local verification checks:
+     - `npm run lint`
+     - `npm run test:dto`
+     - `npm test`
+     - `npm run build`
+  2. When Prisma schema/migrations are present or changed, verify migration status (`npx prisma migrate status`) across dev/prod before merging.
+  3. Run live HTTP smoke and validation suites against `dev`:
+     - `npm run smoke:api -- --target dev`
+     - `npm run smoke:validation -- --target dev`
+     - Include authenticated/write sweeps (`--username`, `--password`) whenever changes affect auth, RBAC, workflows, or data mutations.
+  4. **Hard Gate:** If any check fails, do NOT merge `dev -> main`. Fix on a `siam/*` branch -> `dev`, re-verify all checks, and only then promote `dev -> main` (with human approval).
+  5. **Post-Promotion Check:** After merging/pushing `dev -> main` and deployment finishes, verify live production endpoints:
+     - `npm run smoke:api -- --target prod`
+     - `npm run smoke:validation -- --target prod`
+     - `npm run smoke:api -- --target web-prod`
 
 ---
 
