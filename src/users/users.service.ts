@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { PermissionScope } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
@@ -13,7 +14,9 @@ import {
   isDepartmentHeadRole,
   isDepartmentHeadRoleName,
 } from '../auth/role.utils.js';
+import { MailService } from '../common/mail/mail.service.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import type { ListUsersQueryDto } from './dto/list-users-query.dto.js';
 import type { CreateRoleDto, UpdateRoleDto } from './dto/role.dto.js';
 import type { UpdateUserRolesDto } from './dto/update-user-roles.dto.js';
@@ -22,7 +25,10 @@ const RESERVED_ROLE_NAMES = new Set(['department_head', 'all', 'system']);
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly mailService: MailService = new MailService(),
+  ) {}
 
   private formatRoleDto(role: {
     id: string;
@@ -585,7 +591,7 @@ export class UsersService {
     const orgId = caller.organizationId;
     const requestedRoleNames = Array.from(new Set(dto.roles));
 
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const targetUser = await tx.user.findUnique({
         where: {
           organizationId_id: {
@@ -807,13 +813,59 @@ export class UsersService {
         },
       });
 
+      const prevKey = [...previousRoles].sort().join(',');
+      const nextKey = [...resolvedRoleNames].sort().join(',');
+      if (prevKey !== nextKey) {
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          events: [
+            {
+              userId: targetUser.id,
+              type: 'rbac.user_roles_updated',
+              title: 'Workspace roles updated',
+              body: `Active roles: ${resolvedRoleNames.join(', ')}`,
+              payload: {
+                roles: resolvedRoleNames,
+                href: '/dashboard',
+              },
+              dedupeKey: `rbac.user_roles_updated:${targetUser.id}:${Date.now()}`,
+            },
+          ],
+        });
+      }
+
       return {
         id: targetUser.id,
         email: targetUser.email,
         displayName: targetUser.displayName,
         accountStatus: targetUser.accountStatus,
         roles: resolvedRoleNames,
+        rolesChanged: prevKey !== nextKey,
       };
     });
+
+    if (
+      result.rolesChanged &&
+      result.email &&
+      typeof this.mailService?.sendGovernanceUpdateEmail === 'function'
+    ) {
+      await this.mailService.sendGovernanceUpdateEmail({
+        to: result.email,
+        recipientName: result.displayName,
+        subject: 'Your BisTech EMS workspace roles were updated',
+        heading: 'Workspace Permissions Updated',
+        summary: `An administrator updated your BisTech EMS roles to: ${result.roles.join(', ')}.`,
+        ctaLabel: 'Open Dashboard',
+        ctaPath: '/dashboard',
+      });
+    }
+
+    return {
+      id: result.id,
+      email: result.email,
+      displayName: result.displayName,
+      accountStatus: result.accountStatus,
+      roles: result.roles,
+    };
   }
 }
