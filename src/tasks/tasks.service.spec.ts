@@ -1252,4 +1252,89 @@ describe('TasksService', () => {
       }),
     );
   });
+
+  it('notifies open assignees when a task is updated or cancelled', async () => {
+    const createManyNotifs = vi.fn().mockResolvedValue({ count: 1 });
+    const upsertNotif = vi.fn().mockResolvedValue({});
+
+    const prisma = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          task: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: TASK_ID,
+              title: 'Quarterly Review',
+              departmentId: DEPT_ID,
+              createdBy: 'admin-user-1',
+              status: 'active',
+              requiresReview: false,
+              assignments: [
+                {
+                  id: 'asg-1',
+                  status: 'in_progress',
+                  employee: { userId: EMP_USER_ID },
+                  _count: { submissions: 0 },
+                },
+              ],
+            }),
+            update: vi.fn().mockResolvedValue({
+              id: TASK_ID,
+              title: 'Quarterly Review v2',
+              description: null,
+              priority: 'urgent',
+              dueDate: null,
+              assignmentType: 'individual',
+              requiresReview: false,
+              status: 'active',
+              department: { id: DEPT_ID, name: 'Engineering' },
+              team: null,
+              cancelledAt: new Date('2026-12-10T09:00:00Z'),
+              cancelReason: 'Scope changed',
+              updatedAt: new Date('2026-12-10T09:00:00Z'),
+            }),
+          },
+          taskAssignment: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+          taskStatusEvent: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+          notification: { createMany: createManyNotifs, upsert: upsertNotif },
+          auditLog: { create: vi.fn().mockResolvedValue({}) },
+        }),
+      ),
+    } as unknown as PrismaService;
+
+    const repo = {
+      findCallerEmployeeContext: vi.fn().mockResolvedValue({
+        employeeId: null,
+        departmentId: null,
+        isActive: true,
+        headedDepartmentIds: [],
+      }),
+    } as unknown as TasksRepository;
+
+    const service = new TasksService(prisma, repo);
+    await service.updateTask(
+      TASK_ID,
+      { title: 'Quarterly Review v2', priority: 'urgent' },
+      SUPER_ADMIN,
+    );
+    expect(createManyNotifs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            userId: EMP_USER_ID,
+            type: 'task.updated',
+          }),
+        ],
+      }),
+    );
+
+    await service.cancelTask(TASK_ID, { reason: 'Scope changed' }, SUPER_ADMIN);
+    expect(upsertNotif).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          userId: EMP_USER_ID,
+          type: 'task.cancelled',
+        }),
+      }),
+    );
+  });
 });

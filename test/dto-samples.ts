@@ -68,6 +68,7 @@ import {
   updateTeamSchema,
 } from '../src/teams/dto/team.dto.js';
 import { listUsersQuerySchema } from '../src/users/dto/list-users-query.dto.js';
+import { listNotificationsQuerySchema } from '../src/notifications/dto/notifications.dto.js';
 import {
   createRoleSchema,
   updateRoleSchema,
@@ -956,6 +957,28 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
       { label: 'rejects invalid timezone', patch: { timezone: 'Mars/Olympus' }, expectedField: 'timezone' },
       { label: 'rejects duplicate weekendDays', patch: { weekendDays: [5, 5] }, expectedField: 'weekendDays' },
       { label: 'rejects invalid office IP/CIDR', patch: { allowedOfficeIps: ['999.999.1.1'] }, expectedField: 'allowedOfficeIps.0' },
+    ],
+  },
+
+  // ---------------------------------------------------------------------------
+  // NOTIFICATIONS MODULE
+  // ---------------------------------------------------------------------------
+  {
+    name: 'Notifications / listNotificationsQuerySchema',
+    schema: listNotificationsQuerySchema,
+    baseValid: { page: 1, limit: 20, unreadOnly: 'true', type: 'task.assigned' },
+    shouldPass: [
+      { label: 'accepts empty query with defaults', payload: {} },
+      {
+        label: 'coerces string pagination and unreadOnly',
+        payload: { page: '2', limit: '15', unreadOnly: 'false' },
+        expectedParsed: { page: 2, limit: 15, unreadOnly: false },
+      },
+    ],
+    shouldFail: [
+      { label: 'rejects limit > 50', patch: { limit: 51 }, expectedField: 'limit' },
+      { label: 'rejects page < 1', patch: { page: 0 }, expectedField: 'page' },
+      { label: 'rejects invalid unreadOnly string', patch: { unreadOnly: 'yes' }, expectedField: 'unreadOnly' },
     ],
   },
 ];

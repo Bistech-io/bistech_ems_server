@@ -153,6 +153,8 @@ async function main() {
     ['Task assignees (anon)', '/api/v1/tasks/assignees'],
     ['Task submissions (anon)', '/api/v1/task-submissions'],
     ['Feedback list (anon)', '/api/v1/feedback'],
+    ['Notifications list (anon)', '/api/v1/notifications'],
+    ['Notifications unread (anon)', '/api/v1/notifications/unread-count'],
     ['Employee dashboard (anon)', '/api/v1/dashboard/me'],
     ['HR dashboard (anon)', '/api/v1/dashboard/hr'],
     ['Company dashboard (anon)', '/api/v1/dashboard/company'],

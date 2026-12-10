@@ -205,6 +205,7 @@ export class DashboardRepository {
         type: true,
         title: true,
         body: true,
+        payload: true,
         readAt: true,
         createdAt: true,
       },
