@@ -68,7 +68,10 @@ import {
   updateTeamSchema,
 } from '../src/teams/dto/team.dto.js';
 import { listUsersQuerySchema } from '../src/users/dto/list-users-query.dto.js';
-import { listNotificationsQuerySchema } from '../src/notifications/dto/notifications.dto.js';
+import {
+  listNotificationsQuerySchema,
+  updateNotificationPreferencesSchema,
+} from '../src/notifications/dto/notifications.dto.js';
 import {
   createRoleSchema,
   updateRoleSchema,
@@ -979,6 +982,35 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
       { label: 'rejects limit > 50', patch: { limit: 51 }, expectedField: 'limit' },
       { label: 'rejects page < 1', patch: { page: 0 }, expectedField: 'page' },
       { label: 'rejects invalid unreadOnly string', patch: { unreadOnly: 'yes' }, expectedField: 'unreadOnly' },
+    ],
+  },
+  {
+    name: 'Notifications / updateNotificationPreferencesSchema',
+    schema: updateNotificationPreferencesSchema,
+    baseValid: {
+      mutedCategories: ['subtasks', 'board'],
+      emailEnabled: true,
+      digestMode: 'daily',
+    },
+    shouldPass: [
+      { label: 'accepts empty partial update {}', payload: {} },
+      {
+        label: 'deduplicates mutedCategories',
+        patch: { mutedCategories: ['tasks', 'tasks'] },
+        expectedParsed: { mutedCategories: ['tasks'] },
+      },
+    ],
+    shouldFail: [
+      {
+        label: 'rejects unmuteable security category',
+        patch: { mutedCategories: ['security'] },
+        expectedField: 'mutedCategories.0',
+      },
+      {
+        label: 'rejects unknown digestMode',
+        patch: { digestMode: 'hourly' },
+        expectedField: 'digestMode',
+      },
     ],
   },
 ];

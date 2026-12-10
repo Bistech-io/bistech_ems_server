@@ -7,6 +7,7 @@ import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import { isDepartmentHeadRole } from '../auth/role.utils.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import type {
   CreateSubTaskDto,
   SubTaskStatusValue,
@@ -81,11 +82,15 @@ export class SubTasksService {
       },
       select: {
         id: true,
+        title: true,
         departmentId: true,
         createdBy: true,
         assignments: {
           where: { status: { not: 'cancelled' } },
-          select: { employeeId: true },
+          select: {
+            employeeId: true,
+            employee: { select: { userId: true } },
+          },
         },
       },
     });
@@ -120,7 +125,7 @@ export class SubTasksService {
     dto: CreateSubTaskDto,
     caller: AuthenticatedUser,
   ) {
-    await this.assertCanManageSubTasks(taskId, caller);
+    const task = await this.assertCanManageSubTasks(taskId, caller);
     const orgId = caller.organizationId;
     const now = new Date();
 
@@ -156,6 +161,32 @@ export class SubTasksService {
         },
       });
 
+      const recipientIds = new Set<string>();
+      if (task.createdBy) recipientIds.add(task.createdBy);
+      for (const a of task.assignments) {
+        if (a.employee?.userId) recipientIds.add(a.employee.userId);
+      }
+
+      if (recipientIds.size > 0) {
+        const taskLabel = task.title ? `${task.title}: ` : '';
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          excludeUserId: caller.userId,
+          events: Array.from(recipientIds).map((uid) => ({
+            userId: uid,
+            type: 'task.sub_task_added',
+            title: `New sub-task on ${taskLabel}${dto.title}`,
+            body: dto.description ?? null,
+            payload: {
+              taskId,
+              subTaskId: created.id,
+              href: `/tasks?taskId=${taskId}`,
+            },
+            dedupeKey: `task.sub_task_added:${created.id}:${uid}`,
+          })),
+        });
+      }
+
       return {
         ...this.mapSubTask(created),
         progress: this.computeProgress(allStatuses),
@@ -189,7 +220,7 @@ export class SubTasksService {
     dto: UpdateSubTaskDto,
     caller: AuthenticatedUser,
   ) {
-    await this.assertCanManageSubTasks(taskId, caller);
+    const task = await this.assertCanManageSubTasks(taskId, caller);
     const orgId = caller.organizationId;
 
     return this.prisma.$transaction(async (tx) => {
@@ -234,6 +265,8 @@ export class SubTasksService {
         select: { status: true },
       });
 
+      const progress = this.computeProgress(allStatuses);
+
       await tx.auditLog.create({
         data: {
           organizationId: orgId,
@@ -245,9 +278,44 @@ export class SubTasksService {
         },
       });
 
+      if (
+        dto.status === 'COMPLETED' &&
+        existing.status !== 'COMPLETED' &&
+        progress.total > 0 &&
+        progress.completed === progress.total
+      ) {
+        const recipientIds = new Set<string>();
+        if (task.createdBy) recipientIds.add(task.createdBy);
+        for (const a of task.assignments) {
+          if (a.employee?.userId) recipientIds.add(a.employee.userId);
+        }
+
+        if (recipientIds.size > 0) {
+          const ts = Date.now();
+          await NotificationsService.emitNotifications(tx, {
+            organizationId: orgId,
+            excludeUserId: caller.userId,
+            events: Array.from(recipientIds).map((uid) => ({
+              userId: uid,
+              type: 'task.sub_tasks_completed',
+              title: `All sub-tasks completed (${progress.total}/${progress.total})${task.title ? `: ${task.title}` : ''}`,
+              body: `Last completed item: ${updated.title}`,
+              payload: {
+                taskId,
+                subTaskId: updated.id,
+                completed: progress.completed,
+                total: progress.total,
+                href: `/tasks?taskId=${taskId}`,
+              },
+              dedupeKey: `task.sub_tasks_completed:${taskId}:${uid}:${ts}`,
+            })),
+          });
+        }
+      }
+
       return {
         ...this.mapSubTask(updated),
-        progress: this.computeProgress(allStatuses),
+        progress,
       };
     });
   }

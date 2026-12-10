@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  Body,
   Controller,
   Get,
   HttpCode,
@@ -14,7 +15,10 @@ import {
 import type { Request } from 'express';
 import { z } from 'zod';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { listNotificationsQuerySchema } from './dto/notifications.dto.js';
+import {
+  listNotificationsQuerySchema,
+  updateNotificationPreferencesSchema,
+} from './dto/notifications.dto.js';
 import { NotificationsService } from './notifications.service.js';
 
 const uuidParamSchema = z.string().uuid('id must be a valid UUID');
@@ -61,6 +65,42 @@ export class NotificationsController {
     return {
       success: true,
       message: 'Unread notification count retrieved',
+      data,
+      meta: null,
+    };
+  }
+
+  @Get('preferences')
+  async getPreferences(@Req() req: Request) {
+    const data = await this.notificationsService.getPreferences(req.user!);
+
+    return {
+      success: true,
+      message: 'Notification preferences retrieved',
+      data,
+      meta: null,
+    };
+  }
+
+  @Patch('preferences')
+  async updatePreferences(@Req() req: Request, @Body() body: unknown) {
+    const parseResult = updateNotificationPreferencesSchema.safeParse(body ?? {});
+    if (!parseResult.success) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        details: parseResult.error.issues.map((issue) => ({
+          field: issue.path.join('.'),
+          message: issue.message,
+        })),
+      });
+    }
+
+    const data = await this.notificationsService.updatePreferences(req.user!, parseResult.data);
+
+    return {
+      success: true,
+      message: 'Notification preferences updated',
       data,
       meta: null,
     };

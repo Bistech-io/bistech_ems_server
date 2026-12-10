@@ -49,6 +49,13 @@ export interface SendGovernanceUpdateEmailParams {
   ctaPath?: string;
 }
 
+export interface SendDailyDigestEmailParams {
+  to: string;
+  recipientName?: string | null;
+  unreadCount: number;
+  items: Array<{ title: string; body?: string | null; createdAt: string }>;
+}
+
 @Injectable()
 export class MailService implements OnModuleInit {
   private readonly logger = new Logger(MailService.name);
@@ -398,6 +405,54 @@ export class MailService implements OnModuleInit {
         </div>
       `.trim(),
       devFallbackLog: `[Dev] SMTP not configured. Governance email (${params.subject}) for ${params.to}`,
+    });
+  }
+
+  async sendDailyDigestEmail(params: SendDailyDigestEmailParams): Promise<void> {
+    const safeName = params.recipientName?.trim() || 'there';
+    const inboxUrl = `${this.getFrontendUrl()}/notifications`;
+    const previewItems = params.items.slice(0, 10);
+
+    const textRows = previewItems.map((item, idx) =>
+      `${idx + 1}. ${item.title}${item.body ? ` — ${item.body}` : ''}`,
+    );
+    const htmlRows = previewItems
+      .map(
+        (item) => `
+          <li style="margin-bottom: 10px;">
+            <strong>${this.escapeHtml(item.title)}</strong>
+            ${item.body ? `<div style="color: #4b5563; font-size: 13px;">${this.escapeHtml(item.body)}</div>` : ''}
+          </li>
+        `.trim(),
+      )
+      .join('');
+
+    await this.dispatchNotificationEmailSafely({
+      to: params.to,
+      subject: `BisTech EMS Daily Digest (${params.unreadCount} unread update${params.unreadCount === 1 ? '' : 's'})`,
+      text: [
+        `Hi ${safeName},`,
+        '',
+        `Here is your daily summary (${params.unreadCount} unread notifications):`,
+        '',
+        ...textRows,
+        '',
+        `View all notifications: ${inboxUrl}`,
+      ].join('\n'),
+      html: `
+        <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937; max-width: 560px;">
+          <h2 style="color: #111827; margin-bottom: 12px;">Your Daily BisTech EMS Summary</h2>
+          <p>Hi ${this.escapeHtml(safeName)},</p>
+          <p>You have <strong>${params.unreadCount}</strong> unread notification${params.unreadCount === 1 ? '' : 's'}:</p>
+          <ul style="padding-left: 20px; margin: 16px 0;">${htmlRows}</ul>
+          <p style="margin: 20px 0;">
+            <a href="${this.escapeHtml(inboxUrl)}" style="display: inline-block; background-color: #2e8b57; color: #ffffff; text-decoration: none; font-weight: 600; padding: 10px 18px; border-radius: 8px;">
+              Open Notification Center
+            </a>
+          </p>
+        </div>
+      `.trim(),
+      devFallbackLog: `[Dev] SMTP not configured. Daily digest email (${params.unreadCount} items) for ${params.to}`,
     });
   }
 }

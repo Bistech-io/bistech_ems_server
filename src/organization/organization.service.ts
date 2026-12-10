@@ -8,6 +8,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import type {
   DayOverrideStatus,
   UpdateOrganizationSettingsDto,
@@ -329,6 +330,47 @@ export class OrganizationService {
       dto.allowedOfficeIps !== undefined
         ? dto.allowedOfficeIps
         : resolveEffectiveOfficeIps(updatedOrg.allowedOfficeIps, updatedOrg.settings ?? updatedSettings);
+
+    const scheduleChanged =
+      dto.workStart !== undefined ||
+      dto.workEnd !== undefined ||
+      dto.graceMinutes !== undefined ||
+      dto.timezone !== undefined ||
+      dto.weekendDays !== undefined ||
+      dto.dayOverrides !== undefined;
+    const ipChanged = dto.allowedOfficeIps !== undefined;
+
+    if (
+      (scheduleChanged || ipChanged) &&
+      this.prisma.user &&
+      typeof this.prisma.user.findMany === 'function'
+    ) {
+      const activeUsers = await this.prisma.user.findMany({
+        where: { organizationId, accountStatus: 'active' },
+        select: { id: true },
+      });
+      const changedSummary: string[] = [];
+      if (scheduleChanged) changedSummary.push(`Shift ${finalWorkStart}–${finalWorkEnd}`);
+      if (ipChanged) changedSummary.push('Office network IP policy');
+      const ts = Date.now();
+
+      await NotificationsService.emitNotifications(this.prisma, {
+        organizationId,
+        excludeUserId: caller.userId,
+        events: activeUsers.map((u) => ({
+          userId: u.id,
+          type: 'organization.settings_updated',
+          title: 'Organization attendance policy updated',
+          body: changedSummary.join(' · '),
+          payload: {
+            scheduleChanged,
+            ipChanged,
+            href: '/attendance',
+          },
+          dedupeKey: `organization.settings_updated:${organizationId}:${u.id}:${ts}`,
+        })),
+      });
+    }
 
     // Write audit log entry
     await this.prisma.auditLog.create({

@@ -209,6 +209,7 @@ model User {
   boardOpinionsHandled       BoardOpinion[]               @relation("BoardOpinionHandler")
   boardStickyNotes           BoardStickyNote[]            @relation("BoardStickyNoteAuthor")
   notifications              Notification[]
+  notificationPreference     NotificationPreference?
   auditLogsActed             AuditLog[]                   @relation("AuditLogActor")
   idempotencyKeys            IdempotencyKey[]
 
@@ -810,6 +811,23 @@ model Notification {
   @@unique([userId, dedupeKey])
   @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
   @@map("notifications")
+}
+
+model NotificationPreference {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId  String   @map("organization_id") @db.Uuid
+  userId          String   @unique @map("user_id") @db.Uuid
+  mutedCategories String[] @default([]) @map("muted_categories")
+  emailEnabled    Boolean  @default(true) @map("email_enabled")
+  digestMode      String   @default("immediate") @map("digest_mode") @db.Text
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  user User @relation(fields: [organizationId, userId], references: [organizationId, id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([organizationId, digestMode])
+  @@map("notification_preferences")
 }
 
 model AuditLog {
