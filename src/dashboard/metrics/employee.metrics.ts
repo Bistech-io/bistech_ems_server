@@ -46,6 +46,7 @@ export interface RawNotificationRow {
   type: string;
   title: string;
   body: string | null;
+  payload?: unknown;
   readAt: Date | null;
   createdAt: Date;
 }
@@ -156,6 +157,10 @@ export function computeEmployeeDashboardMetrics(
     type: n.type,
     title: n.title,
     body: n.body,
+    payload:
+      n.payload && typeof n.payload === 'object' && !Array.isArray(n.payload)
+        ? (n.payload as Record<string, unknown>)
+        : {},
     readAt: n.readAt ? n.readAt.toISOString() : null,
     createdAt: n.createdAt.toISOString(),
   }));

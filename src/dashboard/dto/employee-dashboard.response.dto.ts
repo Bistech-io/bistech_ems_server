@@ -53,6 +53,7 @@ export interface EmployeeDashboardNotificationDto {
   type: string;
   title: string;
   body: string | null;
+  payload: Record<string, unknown>;
   readAt: string | null;
   createdAt: string;
 }

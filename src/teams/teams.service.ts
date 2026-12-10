@@ -9,6 +9,7 @@ import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import { isDepartmentHeadRole } from '../auth/role.utils.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import type {
   AddTeamMembersDto,
   CreateTeamDto,
@@ -206,15 +207,16 @@ export class TeamsService {
 
           const notifyTargets = memberUsers.filter((m) => m.userId !== caller.userId);
           if (notifyTargets.length > 0) {
-            await tx.notification.createMany({
-              data: notifyTargets.map((m) => ({
-                organizationId: orgId,
+            const addedAtKey = Date.now();
+            await NotificationsService.emitNotifications(tx, {
+              organizationId: orgId,
+              events: notifyTargets.map((m) => ({
                 userId: m.userId,
                 type: 'team.member.added',
                 title: `Added to team: ${team.name}`,
                 body: `Department: ${team.department.name}`,
-                payload: { teamId: team.id },
-                dedupeKey: `team.member.added:${team.id}:${m.userId}`,
+                payload: { teamId: team.id, href: '/team' },
+                dedupeKey: `team.member.added:${team.id}:${m.userId}:${addedAtKey}`,
               })),
             });
           }
@@ -352,7 +354,15 @@ export class TeamsService {
 
     const team = await this.prisma.team.findFirst({
       where: { id: teamId, organizationId: orgId, archivedAt: null },
-      select: { id: true, departmentId: true },
+      select: {
+        id: true,
+        name: true,
+        departmentId: true,
+        members: {
+          where: { removedAt: null },
+          select: { employee: { select: { userId: true } } },
+        },
+      },
     });
     if (!team || (!isSuperAdmin && !ctx.headedDepartmentIds.includes(team.departmentId))) {
       throw new NotFoundException({ code: 'NOT_FOUND', message: 'Team not found' });
@@ -364,6 +374,23 @@ export class TeamsService {
         where: { organizationId_id: { organizationId: orgId, id: teamId } },
         data: { archivedAt: now },
       });
+
+      const activeMembers = Array.isArray(team.members) ? team.members : [];
+      await NotificationsService.emitNotifications(tx, {
+        organizationId: orgId,
+        excludeUserId: caller.userId,
+        events: activeMembers
+          .filter((m) => Boolean(m.employee?.userId))
+          .map((m) => ({
+            userId: m.employee.userId,
+            type: 'team.archived',
+            title: `Team archived: ${team.name}`,
+            body: 'This team has been archived',
+            payload: { teamId, href: '/team' },
+            dedupeKey: `team.archived:${teamId}:${m.employee.userId}:${now.getTime()}`,
+          })),
+      });
+
       await tx.auditLog.create({
         data: {
           organizationId: orgId,
@@ -440,15 +467,16 @@ export class TeamsService {
 
       const notifyTargets = employees.filter((e) => e.userId !== caller.userId);
       if (notifyTargets.length > 0) {
-        await tx.notification.createMany({
-          data: notifyTargets.map((e) => ({
-            organizationId: orgId,
+        const addedAtKey = Date.now();
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          events: notifyTargets.map((e) => ({
             userId: e.userId,
             type: 'team.member.added',
             title: `Added to team: ${team.name}`,
             body: `Department: ${team.department.name}`,
-            payload: { teamId },
-            dedupeKey: `team.member.added:${teamId}:${e.userId}:${Date.now()}`,
+            payload: { teamId, href: '/team' },
+            dedupeKey: `team.member.added:${teamId}:${e.userId}:${addedAtKey}`,
           })),
         });
       }
@@ -479,12 +507,13 @@ export class TeamsService {
 
     const team = await this.prisma.team.findFirst({
       where: { id: teamId, organizationId: orgId, archivedAt: null },
-      select: { id: true, departmentId: true },
+      select: { id: true, name: true, departmentId: true },
     });
     if (!team || (!isSuperAdmin && !ctx.headedDepartmentIds.includes(team.departmentId))) {
       throw new NotFoundException({ code: 'NOT_FOUND', message: 'Team not found' });
     }
 
+    const removedAt = new Date();
     const res = await this.prisma.teamMember.updateMany({
       where: {
         organizationId: orgId,
@@ -492,13 +521,38 @@ export class TeamsService {
         employeeId,
         removedAt: null,
       },
-      data: { removedAt: new Date() },
+      data: { removedAt },
     });
 
     if (res.count === 0) {
       throw new NotFoundException({
         code: 'NOT_FOUND',
         message: 'Active team membership not found',
+      });
+    }
+
+    const targetEmployee =
+      this.prisma.employee && typeof this.prisma.employee.findFirst === 'function'
+        ? await this.prisma.employee.findFirst({
+            where: { organizationId: orgId, id: employeeId },
+            select: { userId: true },
+          })
+        : null;
+
+    if (targetEmployee?.userId && targetEmployee.userId !== caller.userId) {
+      await NotificationsService.emitNotifications(this.prisma, {
+        organizationId: orgId,
+        excludeUserId: caller.userId,
+        events: [
+          {
+            userId: targetEmployee.userId,
+            type: 'team.member.removed',
+            title: `Removed from team: ${team.name ?? 'Team'}`,
+            body: 'Your membership in this team has ended',
+            payload: { teamId, href: '/team' },
+            dedupeKey: `team.member.removed:${teamId}:${targetEmployee.userId}:${removedAt.getTime()}`,
+          },
+        ],
       });
     }
 

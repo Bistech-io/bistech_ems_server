@@ -151,4 +151,70 @@ describe('TeamsService', () => {
     expect(createNotifs).toHaveBeenCalled();
     expect(createAudit).toHaveBeenCalled();
   });
+
+  it('notifies removed member and notifies active members on archiveTeam', async () => {
+    const createManyNotifs = vi.fn().mockResolvedValue({ count: 1 });
+    const prisma = {
+      employee: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValueOnce({
+            id: 'head-emp-1',
+            departmentsHeaded: [{ id: DEPT_ID }],
+          })
+          .mockResolvedValueOnce({ userId: 'emp-user-id' })
+          .mockResolvedValueOnce({
+            id: 'head-emp-1',
+            departmentsHeaded: [{ id: DEPT_ID }],
+          }),
+      },
+      team: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValueOnce({ id: TEAM_ID, name: 'Core Squad', departmentId: DEPT_ID })
+          .mockResolvedValueOnce({
+            id: TEAM_ID,
+            name: 'Core Squad',
+            departmentId: DEPT_ID,
+            members: [{ employee: { userId: 'emp-user-id' } }],
+          }),
+      },
+      teamMember: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      notification: { createMany: createManyNotifs },
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          team: { update: vi.fn().mockResolvedValue({}) },
+          notification: { createMany: createManyNotifs },
+          auditLog: { create: vi.fn().mockResolvedValue({}) },
+        }),
+      ),
+    } as unknown as PrismaService;
+
+    const service = new TeamsService(prisma);
+    await service.removeTeamMember(TEAM_ID, EMP_ID, DEPT_HEAD);
+    expect(createManyNotifs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            userId: 'emp-user-id',
+            type: 'team.member.removed',
+          }),
+        ],
+      }),
+    );
+
+    await service.archiveTeam(TEAM_ID, DEPT_HEAD);
+    expect(createManyNotifs).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            userId: 'emp-user-id',
+            type: 'team.archived',
+          }),
+        ],
+      }),
+    );
+  });
 });

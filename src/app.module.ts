@@ -13,6 +13,7 @@ import { UsersModule } from './users/index.js';
 import { TasksModule } from './tasks/index.js';
 import { TeamsModule } from './teams/index.js';
 import { FeedbackModule } from './feedback/index.js';
+import { NotificationsModule } from './notifications/index.js';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { FeedbackModule } from './feedback/index.js';
     TasksModule,
     TeamsModule,
     FeedbackModule,
+    NotificationsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

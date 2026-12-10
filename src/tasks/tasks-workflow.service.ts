@@ -10,6 +10,7 @@ import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import { isDepartmentHeadRole } from '../auth/role.utils.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import type {
   CreateCommentDto,
   CreateSubmissionDto,
@@ -169,12 +170,15 @@ export class TasksWorkflowService {
           organizationId_id: { organizationId: orgId, id: assignmentId },
         },
         include: {
+          employee: { select: { userId: true } },
           task: {
             select: {
               id: true,
+              title: true,
               status: true,
               departmentId: true,
               requiresReview: true,
+              createdBy: true,
             },
           },
         },
@@ -306,6 +310,58 @@ export class TasksWorkflowService {
           actorUserId: caller.userId,
         },
       });
+
+      const taskTitle = assignment.task.title ?? 'Task';
+      const statusEvents = [];
+      const assigneeUserId = assignment.employee?.userId;
+      const creatorUserId = assignment.task.createdBy;
+
+      if (
+        !isAuthorizedManager &&
+        (dto.status === 'in_review' || dto.status === 'done') &&
+        creatorUserId &&
+        creatorUserId !== caller.userId
+      ) {
+        statusEvents.push({
+          userId: creatorUserId,
+          type: 'task.status.changed',
+          title: `${taskTitle} moved to ${dto.status === 'in_review' ? 'In Review' : 'Done'}`,
+          body: dto.note ?? null,
+          payload: {
+            taskId: assignment.task.id,
+            assignmentId: assignment.id,
+            status: dto.status,
+            href: `/tasks?taskId=${assignment.task.id}`,
+          },
+          dedupeKey: `task.status.changed:${assignment.id}:${dto.status}:${Date.now()}`,
+        });
+      } else if (
+        isAuthorizedManager &&
+        assigneeUserId &&
+        assigneeUserId !== caller.userId
+      ) {
+        statusEvents.push({
+          userId: assigneeUserId,
+          type: 'task.status.changed',
+          title: `Status updated to ${dto.status.replace('_', ' ')}: ${taskTitle}`,
+          body: dto.note ?? null,
+          payload: {
+            taskId: assignment.task.id,
+            assignmentId: assignment.id,
+            status: dto.status,
+            href: `/tasks?taskId=${assignment.task.id}`,
+          },
+          dedupeKey: `task.status.changed:${assignment.id}:${dto.status}:${Date.now()}`,
+        });
+      }
+
+      if (statusEvents.length > 0) {
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          excludeUserId: caller.userId,
+          events: statusEvents,
+        });
+      }
 
       return {
         id: updated.id,
@@ -451,20 +507,23 @@ export class TasksWorkflowService {
         assignment.task.requiresReview &&
         assignment.task.createdBy !== caller.userId
       ) {
-        await tx.notification.create({
-          data: {
-            organizationId: orgId,
-            userId: assignment.task.createdBy,
-            type: 'task.submitted',
-            title: `Submission ready for review: ${assignment.task.title}`,
-            body: `Version ${nextVersion} submitted`,
-            payload: {
-              taskId: assignment.task.id,
-              assignmentId: assignment.id,
-              submissionId: submission.id,
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          events: [
+            {
+              userId: assignment.task.createdBy,
+              type: 'task.submitted',
+              title: `Submission ready for review: ${assignment.task.title}`,
+              body: `Version ${nextVersion} submitted`,
+              payload: {
+                taskId: assignment.task.id,
+                assignmentId: assignment.id,
+                submissionId: submission.id,
+                href: `/tasks?taskId=${assignment.task.id}`,
+              },
+              dedupeKey: `task.submitted:${submission.id}`,
             },
-            dedupeKey: `task.submitted:${submission.id}`,
-          },
+          ],
         });
       }
 
@@ -746,24 +805,27 @@ export class TasksWorkflowService {
         },
       });
 
-      await tx.notification.create({
-        data: {
-          organizationId: orgId,
-          userId: submission.submittedBy,
-          type: 'task.reviewed',
-          title:
-            dto.decision === 'approved'
-              ? `Submission approved: ${submission.assignment.task.title}`
-              : `Changes requested: ${submission.assignment.task.title}`,
-          body: dto.note ?? null,
-          payload: {
-            taskId: submission.assignment.task.id,
-            assignmentId: submission.assignment.id,
-            submissionId: submission.id,
-            decision: dto.decision,
+      await NotificationsService.emitNotifications(tx, {
+        organizationId: orgId,
+        events: [
+          {
+            userId: submission.submittedBy,
+            type: 'task.reviewed',
+            title:
+              dto.decision === 'approved'
+                ? `Submission approved: ${submission.assignment.task.title}`
+                : `Changes requested: ${submission.assignment.task.title}`,
+            body: dto.note ?? null,
+            payload: {
+              taskId: submission.assignment.task.id,
+              assignmentId: submission.assignment.id,
+              submissionId: submission.id,
+              decision: dto.decision,
+              href: `/tasks?taskId=${submission.assignment.task.id}`,
+            },
+            dedupeKey: `task.reviewed:${submission.id}`,
           },
-          dedupeKey: `task.reviewed:${submission.id}`,
-        },
+        ],
       });
 
       await tx.auditLog.create({
@@ -915,14 +977,18 @@ export class TasksWorkflowService {
       }
 
       if (recipientUserIds.size > 0) {
-        await tx.notification.createMany({
-          data: Array.from(recipientUserIds).map((uid) => ({
-            organizationId: orgId,
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          events: Array.from(recipientUserIds).map((uid) => ({
             userId: uid,
             type: 'task.commented',
             title: `New comment on: ${task.title}`,
             body: dto.body.slice(0, 120),
-            payload: { taskId: task.id, commentId: comment.id },
+            payload: {
+              taskId: task.id,
+              commentId: comment.id,
+              href: `/tasks?taskId=${task.id}`,
+            },
             dedupeKey: `task.commented:${comment.id}:${uid}`,
           })),
         });
@@ -1038,14 +1104,18 @@ export class TasksWorkflowService {
 
       if (recipientUserIds.size > 0) {
         const nowKey = Date.now();
-        await tx.notification.createMany({
-          data: Array.from(recipientUserIds).map((uid) => ({
-            organizationId: orgId,
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          events: Array.from(recipientUserIds).map((uid) => ({
             userId: uid,
             type: 'task.review_requested',
             title: `Review requested: ${task.title}`,
             body: dto.note ?? 'Please review this task',
-            payload: { taskId: task.id, targetRole: dto.targetRole },
+            payload: {
+              taskId: task.id,
+              targetRole: dto.targetRole,
+              href: `/tasks?taskId=${task.id}`,
+            },
             dedupeKey: `task.review_requested:${task.id}:${uid}:${nowKey}`,
           })),
         });

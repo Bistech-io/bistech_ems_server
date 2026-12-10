@@ -10,6 +10,7 @@ import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import { isDepartmentHeadRole } from '../auth/role.utils.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import type {
   AssignTaskDto,
   CancelTaskDto,
@@ -372,16 +373,23 @@ export class TasksService {
         });
 
         if (assignee.userId !== caller.userId) {
-          await tx.notification.create({
-            data: {
-              organizationId: orgId,
-              userId: assignee.userId,
-              type: 'task.assigned',
-              title: `New task assigned: ${task.title}`,
-              body: `Priority: ${task.priority}`,
-              payload: { taskId: task.id, assignmentId: assignment.id },
-              dedupeKey: `task.assigned:${task.id}:${assignee.userId}`,
-            },
+          await NotificationsService.emitNotifications(tx, {
+            organizationId: orgId,
+            events: [
+              {
+                userId: assignee.userId,
+                type: 'task.assigned',
+                title: `New task assigned: ${task.title}`,
+                body: `Priority: ${task.priority}`,
+                payload: {
+                  taskId: task.id,
+                  assignmentId: assignment.id,
+                  href: `/tasks?taskId=${task.id}`,
+                },
+                dedupeKey: `task.assigned:${task.id}:${assignee.userId}`,
+                upsert: true,
+              },
+            ],
           });
         }
       }
@@ -740,6 +748,7 @@ export class TasksService {
             select: {
               id: true,
               status: true,
+              employee: { select: { userId: true } },
               _count: { select: { submissions: true } },
             },
           },
@@ -814,6 +823,40 @@ export class TasksService {
         },
       });
 
+      const significantUpdate =
+        dto.title !== undefined ||
+        dto.priority !== undefined ||
+        dto.dueDate !== undefined;
+
+      if (significantUpdate) {
+        const timestampKey = Date.now();
+        const events = task.assignments
+          .filter(
+            (a) =>
+              a.status !== 'done' &&
+              a.status !== 'cancelled' &&
+              Boolean(a.employee?.userId),
+          )
+          .map((a) => ({
+            userId: a.employee!.userId,
+            type: 'task.updated',
+            title: `Task updated: ${updated.title}`,
+            body: `Updated fields: ${Object.keys(updateData).join(', ')}`,
+            payload: {
+              taskId,
+              updatedFields: Object.keys(updateData),
+              href: `/tasks?taskId=${taskId}`,
+            },
+            dedupeKey: `task.updated:${taskId}:${a.employee!.userId}:${timestampKey}`,
+          }));
+
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          excludeUserId: caller.userId,
+          events,
+        });
+      }
+
       return {
         id: updated.id,
         title: updated.title,
@@ -844,7 +887,11 @@ export class TasksService {
         where: { organizationId_id: { organizationId: orgId, id: taskId } },
         include: {
           assignments: {
-            select: { id: true, status: true },
+            select: {
+              id: true,
+              status: true,
+              employee: { select: { userId: true } },
+            },
           },
         },
       });
@@ -921,6 +968,28 @@ export class TasksService {
             cancelledAssignmentsCount: openAssignments.length,
           },
         },
+      });
+
+      const cancelTargets = openAssignments
+        .filter((a) => Boolean(a.employee?.userId))
+        .map((a) => ({
+          userId: a.employee!.userId,
+          type: 'task.cancelled',
+          title: `Task cancelled: ${task.title}`,
+          body: dto.reason,
+          payload: {
+            taskId,
+            reason: dto.reason,
+            href: `/tasks?taskId=${taskId}`,
+          },
+          dedupeKey: `task.cancelled:${taskId}:${a.employee!.userId}`,
+          upsert: true,
+        }));
+
+      await NotificationsService.emitNotifications(tx, {
+        organizationId: orgId,
+        excludeUserId: caller.userId,
+        events: cancelTargets,
       });
 
       return {
@@ -1201,27 +1270,23 @@ export class TasksService {
       }
 
       if (assignmentId && targetEmp.userId !== caller.userId) {
-        await tx.notification.upsert({
-          where: {
-            userId_dedupeKey: {
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          events: [
+            {
               userId: targetEmp.userId,
+              type: 'task.assigned',
+              title: `New task assigned: ${task.title}`,
+              body: `Priority: ${task.priority}`,
+              payload: {
+                taskId: task.id,
+                assignmentId,
+                href: `/tasks?taskId=${task.id}`,
+              },
               dedupeKey: `task.assigned:${task.id}:${targetEmp.userId}`,
+              upsert: true,
             },
-          },
-          update: {
-            title: `New task assigned: ${task.title}`,
-            body: `Priority: ${task.priority}`,
-            readAt: null,
-          },
-          create: {
-            organizationId: orgId,
-            userId: targetEmp.userId,
-            type: 'task.assigned',
-            title: `New task assigned: ${task.title}`,
-            body: `Priority: ${task.priority}`,
-            payload: { taskId: task.id, assignmentId },
-            dedupeKey: `task.assigned:${task.id}:${targetEmp.userId}`,
-          },
+          ],
         });
       }
 
