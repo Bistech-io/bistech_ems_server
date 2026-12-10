@@ -527,8 +527,22 @@ describe('AttendanceService', () => {
     expect(createManyNotifs).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.arrayContaining([
-          expect.objectContaining({ userId: 'head-user-1', type: 'attendance.late_pattern' }),
-          expect.objectContaining({ userId: 'hr-user-1', type: 'attendance.late_pattern' }),
+          expect.objectContaining({
+            userId: 'head-user-1',
+            type: 'attendance.late_pattern',
+            payload: expect.objectContaining({
+              employeeId: EMP_ID,
+              href: expect.stringContaining(`/attendance/employees?employeeId=${EMP_ID}`),
+            }),
+          }),
+          expect.objectContaining({
+            userId: 'hr-user-1',
+            type: 'attendance.late_pattern',
+            payload: expect.objectContaining({
+              employeeId: EMP_ID,
+              href: expect.stringContaining(`/attendance/employees?employeeId=${EMP_ID}`),
+            }),
+          }),
         ]),
       }),
     );
