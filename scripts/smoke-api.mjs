@@ -155,6 +155,7 @@ async function main() {
     ['Feedback list (anon)', '/api/v1/feedback'],
     ['Notifications list (anon)', '/api/v1/notifications'],
     ['Notifications unread (anon)', '/api/v1/notifications/unread-count'],
+    ['Notifications cron (anon)', '/api/v1/notifications/cron/dispatch'],
     ['Employee dashboard (anon)', '/api/v1/dashboard/me'],
     ['HR dashboard (anon)', '/api/v1/dashboard/hr'],
     ['Company dashboard (anon)', '/api/v1/dashboard/company'],

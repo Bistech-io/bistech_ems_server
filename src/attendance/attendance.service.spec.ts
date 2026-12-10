@@ -484,4 +484,53 @@ describe('AttendanceService', () => {
     expect(repeatRecord.status).toBe('late');
     expect(repeatRecord.lateMinutes).toBe(12);
   });
+
+  it('emits attendance.late and attendance.late_pattern when monthly late threshold reaches 3', async () => {
+    const lateInstant = new Date('2026-11-18T03:27:00Z'); // 09:27 Asia/Dhaka
+    const upsertNotif = vi.fn().mockResolvedValue({});
+    const createManyNotifs = vi.fn().mockResolvedValue({ count: 2 });
+
+    const repo = createMockRepo({
+      findFirstCheckInDate: vi.fn().mockResolvedValue(new Date('2026-11-01T00:00:00Z')),
+      findRecordsInRange: vi.fn().mockResolvedValue([
+        { id: 'r1', workDate: new Date('2026-11-02T00:00:00Z'), checkInAt: new Date(), status: 'late', source: 'web', lateMinutes: 10, note: null },
+        { id: 'r2', workDate: new Date('2026-11-10T00:00:00Z'), checkInAt: new Date(), status: 'late', source: 'web', lateMinutes: 8, note: null },
+        { id: 'att-1', workDate: new Date('2026-11-18T00:00:00Z'), checkInAt: lateInstant, status: 'late', source: 'web', lateMinutes: 12, note: null },
+      ]),
+    });
+
+    const prismaMock = {
+      employee: {
+        findFirst: vi.fn().mockResolvedValue({
+          firstName: 'Tariq',
+          lastName: 'Hasan',
+          department: { headEmployee: { userId: 'head-user-1' } },
+        }),
+      },
+      user: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'hr-user-1' }]),
+      },
+      notification: { upsert: upsertNotif, createMany: createManyNotifs },
+    };
+
+    const service = new AttendanceService(repo, prismaMock as never);
+    await service.checkIn(ORG_ID, USER_ID, {}, lateInstant);
+
+    expect(upsertNotif).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          userId: USER_ID,
+          type: 'attendance.late',
+        }),
+      }),
+    );
+    expect(createManyNotifs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.arrayContaining([
+          expect.objectContaining({ userId: 'head-user-1', type: 'attendance.late_pattern' }),
+          expect.objectContaining({ userId: 'hr-user-1', type: 'attendance.late_pattern' }),
+        ]),
+      }),
+    );
+  });
 });
