@@ -9,6 +9,7 @@ import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import { isDepartmentHeadRole } from '../auth/role.utils.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import type {
   CreateFeedbackCommentDto,
   CreateFeedbackDto,
@@ -162,8 +163,8 @@ export class FeedbackService {
     postId: string,
     tx?: Pick<PrismaService, 'boardNotice' | 'boardOpinion'>,
   ): Promise<
-    | { type: 'notice'; id: string; submittedBy: string; pinExpiresAt: Date | null }
-    | { type: 'opinion'; id: string; submittedBy: string; kind: string }
+    | { type: 'notice'; id: string; subject: string; submittedBy: string; pinExpiresAt: Date | null }
+    | { type: 'opinion'; id: string; subject: string; submittedBy: string; kind: string }
     | null
   > {
     const db = tx ?? this.prisma;
@@ -171,7 +172,7 @@ export class FeedbackService {
 
     const notice = await db.boardNotice.findFirst({
       where: { id: postId, organizationId },
-      select: { id: true, submittedBy: true, pinExpiresAt: true },
+      select: { id: true, subject: true, submittedBy: true, pinExpiresAt: true },
     });
 
     if (notice) {
@@ -182,6 +183,7 @@ export class FeedbackService {
       return {
         type: 'notice',
         id: notice.id,
+        subject: notice.subject ?? 'Notice',
         submittedBy: notice.submittedBy,
         pinExpiresAt: notice.pinExpiresAt,
       };
@@ -189,13 +191,14 @@ export class FeedbackService {
 
     const opinion = await db.boardOpinion.findFirst({
       where: { id: postId, organizationId },
-      select: { id: true, submittedBy: true, kind: true },
+      select: { id: true, subject: true, submittedBy: true, kind: true },
     });
 
     if (opinion) {
       return {
         type: 'opinion',
         id: opinion.id,
+        subject: opinion.subject ?? 'Feedback',
         submittedBy: opinion.submittedBy,
         kind: opinion.kind,
       };
@@ -282,6 +285,34 @@ export class FeedbackService {
         });
 
         responseData = this.mapNotice(created);
+
+        if (tx.user && typeof tx.user.findMany === 'function') {
+          const activeUsers = await tx.user.findMany({
+            where: {
+              organizationId: orgId,
+              accountStatus: 'active',
+            },
+            select: { id: true },
+          });
+
+          await NotificationsService.emitNotifications(tx, {
+            organizationId: orgId,
+            excludeUserId: caller.userId,
+            events: activeUsers.map((u) => ({
+              userId: u.id,
+              type: 'board.notice.pinned',
+              title: `New notice pinned: ${created.subject}`,
+              body: dto.body.slice(0, 120),
+              payload: {
+                feedbackId: created.id,
+                isNotice: true,
+                category: created.category,
+                href: `/board?postId=${created.id}`,
+              },
+              dedupeKey: `board.notice.pinned:${created.id}:${u.id}`,
+            })),
+          });
+        }
       } else {
         const created = await tx.boardOpinion.create({
           data: {
@@ -316,6 +347,48 @@ export class FeedbackService {
         });
 
         responseData = this.mapOpinion(created);
+
+        if (tx.user && typeof tx.user.findMany === 'function') {
+          const moderators = await tx.user.findMany({
+            where: {
+              organizationId: orgId,
+              accountStatus: 'active',
+              userRoles: {
+                some: {
+                  role: {
+                    OR: [
+                      { name: { in: ['super_admin', 'hr_manager'] } },
+                      {
+                        rolePermissions: {
+                          some: { permission: { key: 'feedback.manage' } },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+            select: { id: true },
+          });
+
+          await NotificationsService.emitNotifications(tx, {
+            organizationId: orgId,
+            excludeUserId: caller.userId,
+            events: moderators.map((u) => ({
+              userId: u.id,
+              type: 'board.opinion.submitted',
+              title: `New ${created.kind}: ${created.subject}`,
+              body: dto.body.slice(0, 120),
+              payload: {
+                feedbackId: created.id,
+                isNotice: false,
+                kind: created.kind,
+                href: `/board?postId=${created.id}`,
+              },
+              dedupeKey: `board.opinion.submitted:${created.id}:${u.id}`,
+            })),
+          });
+        }
       }
 
       if (idempotencyKey) {
@@ -521,6 +594,28 @@ export class FeedbackService {
           },
         });
 
+        if (parent.submittedBy !== caller.userId && (dto.status !== undefined || dto.resolutionNote !== undefined)) {
+          await NotificationsService.emitNotifications(tx, {
+            organizationId: caller.organizationId,
+            excludeUserId: caller.userId,
+            events: [
+              {
+                userId: parent.submittedBy,
+                type: 'board.opinion.status_changed',
+                title: `Notice status updated (${updated.status.replace('_', ' ')}): ${updated.subject}`,
+                body: dto.resolutionNote ?? null,
+                payload: {
+                  feedbackId: updated.id,
+                  isNotice: true,
+                  status: updated.status,
+                  href: `/board?postId=${updated.id}`,
+                },
+                dedupeKey: `board.notice.status_changed:${updated.id}:${updated.status}:${Date.now()}`,
+              },
+            ],
+          });
+        }
+
         return this.mapNotice(updated);
       }
 
@@ -544,6 +639,28 @@ export class FeedbackService {
           metadata: { status: updated.status },
         },
       });
+
+      if (parent.submittedBy !== caller.userId && (dto.status !== undefined || dto.resolutionNote !== undefined)) {
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: caller.organizationId,
+          excludeUserId: caller.userId,
+          events: [
+            {
+              userId: parent.submittedBy,
+              type: 'board.opinion.status_changed',
+              title: `Feedback status updated (${updated.status.replace('_', ' ')}): ${updated.subject}`,
+              body: dto.resolutionNote ?? null,
+              payload: {
+                feedbackId: updated.id,
+                isNotice: false,
+                status: updated.status,
+                href: `/board?postId=${updated.id}`,
+              },
+              dedupeKey: `board.opinion.status_changed:${updated.id}:${updated.status}:${Date.now()}`,
+            },
+          ],
+        });
+      }
 
       return this.mapOpinion(updated);
     });
@@ -690,6 +807,48 @@ export class FeedbackService {
           },
         },
       });
+
+      const recipientUserIds = new Set<string>();
+      if (parent.submittedBy !== caller.userId) {
+        recipientUserIds.add(parent.submittedBy);
+      }
+
+      if (tx.boardStickyNote && typeof tx.boardStickyNote.findMany === 'function') {
+        const priorNotes = await tx.boardStickyNote.findMany({
+          where: {
+            organizationId: caller.organizationId,
+            ...(parent.type === 'notice'
+              ? { noticeId: parent.id }
+              : { opinionId: parent.id }),
+          },
+          select: { authorUserId: true },
+        });
+        for (const row of priorNotes) {
+          if (row.authorUserId && row.authorUserId !== caller.userId) {
+            recipientUserIds.add(row.authorUserId);
+          }
+        }
+      }
+
+      if (recipientUserIds.size > 0) {
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: caller.organizationId,
+          excludeUserId: caller.userId,
+          events: Array.from(recipientUserIds).map((uid) => ({
+            userId: uid,
+            type: 'board.sticky_note.added',
+            title: `New sticky note on: ${parent.subject}`,
+            body: dto.body.slice(0, 120),
+            payload: {
+              feedbackId: parent.id,
+              commentId: note.id,
+              isNotice: parent.type === 'notice',
+              href: `/board?postId=${parent.id}`,
+            },
+            dedupeKey: `board.sticky_note.added:${note.id}:${uid}`,
+          })),
+        });
+      }
 
       return this.mapStickyNote(note);
     });

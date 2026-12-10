@@ -3,11 +3,14 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import { isDepartmentHeadRole } from '../auth/role.utils.js';
 import { isIpAllowed } from '../common/utils/ip.util.js';
+import { PrismaService } from '../database/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import {
   buildAttendanceBoard,
   evaluateCheckInPunctuality,
@@ -36,7 +39,10 @@ import type { CheckOutDto } from './dto/check-out.dto.js';
 
 @Injectable()
 export class AttendanceService {
-  constructor(private readonly attendanceRepo: AttendanceRepository) {}
+  constructor(
+    private readonly attendanceRepo: AttendanceRepository,
+    @Optional() private readonly prisma?: PrismaService,
+  ) {}
 
   async checkIn(
     organizationId: string,
@@ -114,6 +120,16 @@ export class AttendanceService {
         note: dto.note,
         ...(clientIp ? { checkInIp: clientIp } : {}),
       });
+
+      if (this.prisma && created.status === 'late' && created.lateMinutes > 0) {
+        await this.emitLateCheckInNotifications(organizationId, userId, context.employeeId, {
+          attendanceId: created.id,
+          workDate,
+          lateMinutes: created.lateMinutes,
+          workStart: settings.workStart,
+          graceMinutes: settings.graceMinutes,
+        });
+      }
 
       return {
         id: created.id,
@@ -641,5 +657,118 @@ export class AttendanceService {
         designation: record.employee.designation,
       },
     };
+  }
+
+  private async emitLateCheckInNotifications(
+    organizationId: string,
+    userId: string,
+    employeeId: string,
+    info: {
+      attendanceId: string;
+      workDate: string;
+      lateMinutes: number;
+      workStart: string;
+      graceMinutes: number;
+    },
+  ): Promise<void> {
+    if (!this.prisma) return;
+
+    const events: Array<{
+      userId: string;
+      type: string;
+      title: string;
+      body?: string | null;
+      payload?: Record<string, unknown>;
+      dedupeKey: string;
+      upsert?: boolean;
+    }> = [
+      {
+        userId,
+        type: 'attendance.late',
+        title: `Late check-in recorded (${info.lateMinutes}m late)`,
+        body: `Work date ${info.workDate} · Shift starts ${info.workStart} (${info.graceMinutes}m grace)`,
+        payload: {
+          attendanceId: info.attendanceId,
+          workDate: info.workDate,
+          lateMinutes: info.lateMinutes,
+          href: '/attendance',
+        },
+        dedupeKey: `attendance.late:${info.attendanceId}`,
+        upsert: true,
+      },
+    ];
+
+    try {
+      const monthStart = getMonthStartIso(info.workDate);
+      const monthRecords = await this.attendanceRepo.findRecordsInRange(
+        organizationId,
+        employeeId,
+        monthStart,
+        info.workDate,
+      );
+      const lateCount = monthRecords.filter((r) => r.status === 'late').length;
+
+      if (lateCount >= 3 && typeof this.prisma.employee?.findFirst === 'function') {
+        const emp = await this.prisma.employee.findFirst({
+          where: { organizationId, id: employeeId },
+          select: {
+            firstName: true,
+            lastName: true,
+            department: {
+              select: {
+                headEmployee: { select: { userId: true } },
+              },
+            },
+          },
+        });
+        const fullName = emp ? `${emp.firstName} ${emp.lastName}`.trim() : 'Employee';
+        const watcherUserIds = new Set<string>();
+        const deptHeadUserId = emp?.department?.headEmployee?.userId;
+        if (deptHeadUserId && deptHeadUserId !== userId) {
+          watcherUserIds.add(deptHeadUserId);
+        }
+
+        if (typeof this.prisma.user?.findMany === 'function') {
+          const hrUsers = await this.prisma.user.findMany({
+            where: {
+              organizationId,
+              accountStatus: 'active',
+              userRoles: {
+                some: {
+                  role: { name: { in: ['super_admin', 'hr_manager'] } },
+                },
+              },
+            },
+            select: { id: true },
+          });
+          for (const hr of hrUsers) {
+            if (hr.id !== userId) watcherUserIds.add(hr.id);
+          }
+        }
+
+        for (const watcherId of watcherUserIds) {
+          events.push({
+            userId: watcherId,
+            type: 'attendance.late_pattern',
+            title: `Repeated late check-ins: ${fullName} (${lateCount} this month)`,
+            body: `Checked in ${info.lateMinutes}m late on ${info.workDate}`,
+            payload: {
+              employeeId,
+              workDate: info.workDate,
+              lateCount,
+              href: '/attendance/employees',
+            },
+            dedupeKey: `attendance.late_pattern:${employeeId}:${info.workDate}:${watcherId}`,
+          });
+        }
+      }
+    } catch {
+      // Never block employee check-in on optional escalation lookup failures.
+    }
+
+    await NotificationsService.emitNotifications(this.prisma, {
+      organizationId,
+      events,
+    });
   }
 }
