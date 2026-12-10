@@ -1,10 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import {
   getOrgZonedParts,
   isOrgWorkingDate,
   normalizeOrgSettings,
   toIsoDateString,
 } from '../attendance/absence.query.js';
+import { MailService } from '../common/mail/mail.service.js';
 import { PrismaService } from '../database/prisma.service.js';
 import {
   NotificationsService,
@@ -16,6 +17,9 @@ export interface ReminderDispatchSummary {
   taskDueSoonCount: number;
   taskOverdueCount: number;
   missedCheckOutCount: number;
+  holidayUpcomingCount: number;
+  dailyDigestSentCount: number;
+  prunedReadCount: number;
   executedAt: string;
 }
 
@@ -33,9 +37,14 @@ function parseHhMmToMinutes(hhmm: string): number {
   return h * 60 + m;
 }
 
+const RETENTION_DAYS = 90;
+
 @Injectable()
 export class NotificationsSchedulerService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly mailService: MailService = new MailService(),
+  ) {}
 
   async dispatchScheduledReminders(now: Date = new Date()): Promise<ReminderDispatchSummary> {
     const organizations = await this.prisma.organization.findMany({
@@ -49,6 +58,12 @@ export class NotificationsSchedulerService {
     let taskDueSoonCount = 0;
     let taskOverdueCount = 0;
     let missedCheckOutCount = 0;
+    let holidayUpcomingCount = 0;
+    let dailyDigestSentCount = 0;
+    let prunedReadCount = 0;
+
+    const cutoff90Days = new Date(now.getTime() - RETENTION_DAYS * 24 * 60 * 60 * 1000);
+    const lookback24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
     for (const org of organizations) {
       const settings = normalizeOrgSettings(org.settings);
@@ -154,7 +169,48 @@ export class NotificationsSchedulerService {
         }
       }
 
-      // 2. Missed Check-Out reminders on working days once shift workEnd has passed
+      // 2. Upcoming holiday tomorrow announcement
+      if (this.prisma.holiday && typeof this.prisma.holiday.findMany === 'function') {
+        const tomorrowHolidays = await this.prisma.holiday.findMany({
+          where: {
+            organizationId: org.id,
+            holidayDate: new Date(`${tomorrowDateStr}T00:00:00Z`),
+          },
+          select: { id: true, name: true, holidayDate: true },
+        });
+
+        if (
+          tomorrowHolidays.length > 0 &&
+          this.prisma.user &&
+          typeof this.prisma.user.findMany === 'function'
+        ) {
+          const activeUsers = await this.prisma.user.findMany({
+            where: { organizationId: org.id, accountStatus: 'active' },
+            select: { id: true },
+          });
+
+          for (const holiday of tomorrowHolidays) {
+            for (const user of activeUsers) {
+              events.push({
+                userId: user.id,
+                type: 'organization.holiday_upcoming',
+                title: `Upcoming holiday tomorrow: ${holiday.name}`,
+                body: `Holiday scheduled for ${tomorrowDateStr}. Check-in is not required.`,
+                payload: {
+                  holidayId: holiday.id,
+                  holidayDate: tomorrowDateStr,
+                  holidayName: holiday.name,
+                  href: '/attendance',
+                },
+                dedupeKey: `organization.holiday_upcoming:${holiday.id}:${user.id}`,
+              });
+              holidayUpcomingCount += 1;
+            }
+          }
+        }
+      }
+
+      // 3. Missed Check-Out reminders on working days once shift workEnd has passed
       const workEndMinutes = parseHhMmToMinutes(settings.workEnd);
       if (minutesSinceMidnight >= workEndMinutes) {
         const holidays = await this.prisma.holiday.findMany({
@@ -211,6 +267,73 @@ export class NotificationsSchedulerService {
           now,
         });
       }
+
+      // 4. Daily digest emails for opted-in users with unread updates
+      if (
+        this.prisma.notificationPreference &&
+        typeof this.prisma.notificationPreference.findMany === 'function' &&
+        typeof this.mailService?.sendDailyDigestEmail === 'function' &&
+        typeof this.prisma.notification?.findMany === 'function'
+      ) {
+        try {
+          const digestSubscribers = await this.prisma.notificationPreference.findMany({
+            where: {
+              organizationId: org.id,
+              emailEnabled: true,
+              digestMode: 'daily',
+            },
+            select: {
+              userId: true,
+              user: { select: { email: true, displayName: true, accountStatus: true } },
+            },
+          });
+
+          for (const sub of digestSubscribers) {
+            if (!sub.user?.email || sub.user.accountStatus !== 'active') continue;
+            const unread = await this.prisma.notification.findMany({
+              where: {
+                organizationId: org.id,
+                userId: sub.userId,
+                readAt: null,
+                createdAt: { gte: lookback24h },
+              },
+              orderBy: { createdAt: 'desc' },
+              take: 10,
+              select: { title: true, body: true, createdAt: true },
+            });
+
+            if (unread.length === 0) continue;
+
+            await this.mailService.sendDailyDigestEmail({
+              to: sub.user.email,
+              recipientName: sub.user.displayName,
+              unreadCount: unread.length,
+              items: unread.map((item) => ({
+                title: item.title,
+                body: item.body,
+                createdAt: item.createdAt.toISOString(),
+              })),
+            });
+            dailyDigestSentCount += 1;
+          }
+        } catch {
+          // Ignore digest lookup failures if notification_preferences table is not yet migrated.
+        }
+      }
+
+      // 5. 90-day read notification retention cleanup
+      if (
+        this.prisma.notification &&
+        typeof (this.prisma.notification as { deleteMany?: unknown }).deleteMany === 'function'
+      ) {
+        const deleted = await this.prisma.notification.deleteMany({
+          where: {
+            organizationId: org.id,
+            readAt: { not: null, lt: cutoff90Days },
+          },
+        });
+        prunedReadCount += deleted.count ?? 0;
+      }
     }
 
     return {
@@ -218,6 +341,9 @@ export class NotificationsSchedulerService {
       taskDueSoonCount,
       taskOverdueCount,
       missedCheckOutCount,
+      holidayUpcomingCount,
+      dailyDigestSentCount,
+      prunedReadCount,
       executedAt: now.toISOString(),
     };
   }

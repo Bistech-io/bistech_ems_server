@@ -756,7 +756,7 @@ export class AttendanceService {
               employeeId,
               workDate: info.workDate,
               lateCount,
-              href: '/attendance/employees',
+              href: `/attendance/employees?employeeId=${encodeURIComponent(employeeId)}&workDate=${encodeURIComponent(info.workDate)}`,
             },
             dedupeKey: `attendance.late_pattern:${employeeId}:${info.workDate}:${watcherId}`,
           });
