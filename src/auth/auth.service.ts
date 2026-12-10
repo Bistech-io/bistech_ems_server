@@ -12,6 +12,7 @@ import * as jose from 'jose';
 import { RevokedReason } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
 import { MailService } from '../common/mail/mail.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { AUTH_CONSTANTS } from './auth.constants.js';
 import type { AuthenticatedUser } from './auth.guard.js';
 import { mergeRolePermissionGrants } from './permission.utils.js';
@@ -147,6 +148,33 @@ export class AuthService {
       });
 
       if (isLocking && lockedUntil) {
+        await NotificationsService.emitNotifications(this.prisma, {
+          organizationId: user.organizationId,
+          events: [
+            {
+              userId: user.id,
+              type: 'auth.account_locked',
+              title: 'Security alert: Account temporarily locked',
+              body: 'Locked for 15 minutes after 5 consecutive failed sign-in attempts.',
+              payload: { href: '/account/profile' },
+              dedupeKey: `auth.account_locked:${user.id}:${lockedUntil.getTime()}`,
+            },
+          ],
+        });
+
+        if (user.email && typeof this.mailService?.sendSecurityAlertEmail === 'function') {
+          await this.mailService.sendSecurityAlertEmail({
+            to: user.email,
+            recipientName: user.displayName,
+            subject: 'BisTech EMS Security Alert: Account Temporarily Locked',
+            heading: 'Temporary Account Lockout',
+            summary:
+              'Your BisTech EMS account has been temporarily locked for 15 minutes after 5 consecutive failed login attempts.',
+            detail:
+              'If you did not attempt to sign in, reset your password after the lockout expires or contact an administrator.',
+          });
+        }
+
         throw new UnauthorizedException({
           code: 'ACCOUNT_LOCKED',
           message: this.buildAccountLockedMessage(lockedUntil, attemptNow),
@@ -285,6 +313,38 @@ export class AuthService {
           revokedReason: RevokedReason.reuse_detected,
         },
       });
+
+      if (session.user?.id && session.organizationId) {
+        await NotificationsService.emitNotifications(this.prisma, {
+          organizationId: session.organizationId,
+          events: [
+            {
+              userId: session.user.id,
+              type: 'auth.session_compromised',
+              title: 'Security alert: Session revoked',
+              body: 'Suspicious refresh token reuse was detected and active sessions were signed out.',
+              payload: { href: '/account/profile' },
+              dedupeKey: `auth.session_compromised:${session.familyId}:${Date.now()}`,
+            },
+          ],
+        });
+
+        if (
+          session.user.email &&
+          typeof this.mailService?.sendSecurityAlertEmail === 'function'
+        ) {
+          await this.mailService.sendSecurityAlertEmail({
+            to: session.user.email,
+            recipientName: session.user.displayName,
+            subject: 'BisTech EMS Security Alert: Suspicious Session Activity',
+            heading: 'All Active Sessions Were Revoked',
+            summary:
+              'We detected reuse of a previously rotated session token and revoked your session family as a precaution.',
+            detail: 'Please sign in again and change your password if you do not recognize this activity.',
+          });
+        }
+      }
+
       throw new UnauthorizedException({
         code: 'UNAUTHENTICATED',
         message: 'Session revoked due to token reuse detection',
@@ -797,6 +857,16 @@ export class AuthService {
           });
         });
 
+        await this.notifyPasswordChanged(
+          userByResetToken.organizationId,
+          {
+            id: userByResetToken.id,
+            email: userByResetToken.email,
+            displayName: userByResetToken.displayName,
+          },
+          'Password was reset via verification flow.',
+        );
+
         return { message: 'Password reset successfully' };
       }
 
@@ -866,6 +936,16 @@ export class AuthService {
           },
         });
       });
+
+      await this.notifyPasswordChanged(
+        authToken.organizationId,
+        {
+          id: authToken.userId,
+          email: user?.email,
+          displayName: user?.displayName,
+        },
+        'Password was reset using a recovery link.',
+      );
 
       return { message: 'Password reset successfully' };
     }
@@ -959,6 +1039,16 @@ export class AuthService {
         });
       });
 
+      await this.notifyPasswordChanged(
+        callerUser.organizationId,
+        {
+          id: user.id,
+          email: user.email,
+          displayName: user.displayName,
+        },
+        'Your account password was updated.',
+      );
+
       return { message: 'Password reset successfully' };
     }
 
@@ -1046,7 +1136,48 @@ export class AuthService {
       });
     });
 
+    await this.notifyPasswordChanged(
+      callerUser.organizationId,
+      {
+        id: user.id,
+        email: user.email,
+        displayName: user.displayName,
+      },
+      'Password changed from account security settings.',
+    );
+
     return { message: 'Password changed successfully' };
+  }
+
+  private async notifyPasswordChanged(
+    organizationId: string,
+    user: { id: string; email?: string | null; displayName?: string | null },
+    detailMessage: string,
+  ): Promise<void> {
+    await NotificationsService.emitNotifications(this.prisma, {
+      organizationId,
+      events: [
+        {
+          userId: user.id,
+          type: 'auth.password_changed',
+          title: 'Password updated',
+          body: detailMessage,
+          payload: { href: '/account/profile' },
+          dedupeKey: `auth.password_changed:${user.id}:${Date.now()}`,
+        },
+      ],
+    });
+
+    if (user.email && typeof this.mailService?.sendSecurityAlertEmail === 'function') {
+      await this.mailService.sendSecurityAlertEmail({
+        to: user.email,
+        recipientName: user.displayName,
+        subject: 'BisTech EMS Security Alert: Password Updated',
+        heading: 'Your Password Was Changed',
+        summary: detailMessage,
+        detail: 'Other active sessions were automatically signed out for security.',
+      });
+    }
   }
 
   private buildAccountLockedMessage(lockedUntil: Date, now = new Date()): string {

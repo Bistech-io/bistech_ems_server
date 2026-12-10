@@ -4,9 +4,12 @@ import {
   BadRequestException,
   NotFoundException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { MailService } from '../common/mail/mail.service.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import type { AssignDepartmentHeadDto } from './dto/assign-department-head.dto.js';
@@ -17,7 +20,10 @@ import type {
 
 @Injectable()
 export class DepartmentsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly mailService: MailService = new MailService(),
+  ) {}
 
   private checkManagePermission(caller: AuthenticatedUser) {
     if (!hasPermission(caller, 'org.structure.manage', 'org')) {
@@ -439,7 +445,7 @@ export class DepartmentsService {
 
     const orgId = caller.organizationId;
 
-    return this.prisma.$transaction(async (tx) => {
+    const outcome = await this.prisma.$transaction(async (tx) => {
       // Lock department row
       await tx.$queryRaw`
         SELECT id FROM departments
@@ -471,6 +477,8 @@ export class DepartmentsService {
       }
 
       let newHeadUserId: string | null = null;
+      let newHeadEmail: string | null = null;
+      let newHeadName: string | null = null;
       if (dto.employeeId !== null) {
         const targetEmployee = await tx.employee.findFirst({
           where: {
@@ -480,6 +488,9 @@ export class DepartmentsService {
           select: {
             id: true,
             userId: true,
+            workEmail: true,
+            firstName: true,
+            lastName: true,
             employmentStatus: true,
           },
         });
@@ -497,6 +508,9 @@ export class DepartmentsService {
           });
         }
         newHeadUserId = targetEmployee.userId;
+        newHeadEmail = targetEmployee.workEmail ?? null;
+        newHeadName =
+          `${targetEmployee.firstName ?? ''} ${targetEmployee.lastName ?? ''}`.trim() || null;
       }
 
       const deptHeadRole = await tx.role.findFirst({
@@ -596,20 +610,91 @@ export class DepartmentsService {
         },
       });
 
+      const events = [];
+      const ts = Date.now();
+      if (
+        newHeadUserId &&
+        newHeadUserId !== previousHeadUserId &&
+        newHeadUserId !== caller.userId
+      ) {
+        events.push({
+          userId: newHeadUserId,
+          type: 'department.head_assigned',
+          title: `Assigned as Department Head: ${department.name}`,
+          body: 'You now lead this department and manage its teams and reviews.',
+          payload: {
+            departmentId: department.id,
+            departmentName: department.name,
+            href: '/team',
+          },
+          dedupeKey: `department.head_assigned:${department.id}:${newHeadUserId}:${ts}`,
+        });
+      }
+
+      if (
+        previousHeadUserId &&
+        previousHeadUserId !== newHeadUserId &&
+        previousHeadUserId !== caller.userId
+      ) {
+        events.push({
+          userId: previousHeadUserId,
+          type: 'department.head_removed',
+          title: `Department leadership updated: ${department.name}`,
+          body: `You are no longer assigned as Department Head of ${department.name}.`,
+          payload: {
+            departmentId: department.id,
+            departmentName: department.name,
+            href: '/dashboard',
+          },
+          dedupeKey: `department.head_removed:${department.id}:${previousHeadUserId}:${ts}`,
+        });
+      }
+
+      if (events.length > 0) {
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          excludeUserId: caller.userId,
+          events,
+        });
+      }
+
       return {
-        id: updated.id,
-        name: updated.name,
-        description: updated.description,
-        headEmployeeId: updated.headEmployeeId,
-        headEmployee: updated.headEmployee
-          ? {
-              id: updated.headEmployee.id,
-              name: `${updated.headEmployee.firstName} ${updated.headEmployee.lastName}`.trim(),
-              employeeCode: updated.headEmployee.employeeCode,
-            }
-          : null,
+        response: {
+          id: updated.id,
+          name: updated.name,
+          description: updated.description,
+          headEmployeeId: updated.headEmployeeId,
+          headEmployee: updated.headEmployee
+            ? {
+                id: updated.headEmployee.id,
+                name: `${updated.headEmployee.firstName} ${updated.headEmployee.lastName}`.trim(),
+                employeeCode: updated.headEmployee.employeeCode,
+              }
+            : null,
+        },
+        notifyNewHead:
+          newHeadUserId && newHeadUserId !== previousHeadUserId && newHeadEmail
+            ? { email: newHeadEmail, name: newHeadName, departmentName: department.name }
+            : null,
       };
     });
+
+    if (
+      outcome.notifyNewHead &&
+      typeof this.mailService?.sendGovernanceUpdateEmail === 'function'
+    ) {
+      await this.mailService.sendGovernanceUpdateEmail({
+        to: outcome.notifyNewHead.email,
+        recipientName: outcome.notifyNewHead.name,
+        subject: `Assigned as Department Head: ${outcome.notifyNewHead.departmentName}`,
+        heading: 'Department Leadership Assignment',
+        summary: `You have been assigned as Department Head of ${outcome.notifyNewHead.departmentName} in BisTech EMS.`,
+        ctaLabel: 'Open My Team',
+        ctaPath: '/team',
+      });
+    }
+
+    return outcome.response;
   }
 
   async listDesignations(organizationId: string) {

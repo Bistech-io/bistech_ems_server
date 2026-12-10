@@ -14,6 +14,41 @@ export interface SendPasswordResetOtpEmailParams {
   expiresInMinutes?: number;
 }
 
+export interface SendWelcomeOnboardingEmailParams {
+  to: string;
+  recipientName?: string | null;
+  username: string;
+  employeeCode: string;
+  departmentName: string;
+  designationTitle: string;
+}
+
+export interface SendAccountStatusChangedEmailParams {
+  to: string;
+  recipientName?: string | null;
+  accountStatus: string;
+  reason?: string | null;
+}
+
+export interface SendSecurityAlertEmailParams {
+  to: string;
+  recipientName?: string | null;
+  subject: string;
+  heading: string;
+  summary: string;
+  detail?: string | null;
+}
+
+export interface SendGovernanceUpdateEmailParams {
+  to: string;
+  recipientName?: string | null;
+  subject: string;
+  heading: string;
+  summary: string;
+  ctaLabel?: string;
+  ctaPath?: string;
+}
+
 @Injectable()
 export class MailService implements OnModuleInit {
   private readonly logger = new Logger(MailService.name);
@@ -204,6 +239,165 @@ export class MailService implements OnModuleInit {
         </div>
       `.trim(),
       devFallbackLog: `[Dev] SMTP_USER/SMTP_PASS not configured. Password reset link for ${params.to}: ${params.resetUrl}`,
+    });
+  }
+
+  private async dispatchNotificationEmailSafely(params: {
+    to: string;
+    subject: string;
+    text: string;
+    html: string;
+    devFallbackLog: string;
+  }): Promise<void> {
+    try {
+      await this.dispatchEmail(params);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Best-effort notification email skipped (${params.subject}): ${msg}`);
+    }
+  }
+
+  async sendWelcomeOnboardingEmail(params: SendWelcomeOnboardingEmailParams): Promise<void> {
+    const safeName = params.recipientName?.trim() || 'Team Member';
+    const loginUrl = `${this.getFrontendUrl()}/login`;
+    const escapedName = this.escapeHtml(safeName);
+    const escapedUsername = this.escapeHtml(params.username);
+    const escapedCode = this.escapeHtml(params.employeeCode);
+    const escapedDept = this.escapeHtml(params.departmentName);
+    const escapedDesig = this.escapeHtml(params.designationTitle);
+    const escapedLoginUrl = this.escapeHtml(loginUrl);
+
+    await this.dispatchNotificationEmailSafely({
+      to: params.to,
+      subject: 'Welcome to BisTech EMS',
+      text: [
+        `Hi ${safeName},`,
+        '',
+        'Your BisTech EMS workspace account is ready.',
+        `Employee Code: ${params.employeeCode}`,
+        `Department: ${params.departmentName}`,
+        `Designation: ${params.designationTitle}`,
+        `Username: ${params.username}`,
+        '',
+        `Sign in here: ${loginUrl}`,
+        'Use the password provided by HR (you will be prompted to set a new password on first login).',
+      ].join('\n'),
+      html: `
+        <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937; max-width: 560px;">
+          <h2 style="color: #111827; margin-bottom: 12px;">Welcome to BisTech EMS</h2>
+          <p>Hi ${escapedName},</p>
+          <p>Your employee workspace account has been provisioned with the details below:</p>
+          <div style="margin: 16px 0; padding: 14px 18px; background-color: #f3f7f5; border: 1px solid #cce3d6; border-radius: 10px;">
+            <p style="margin: 4px 0;"><strong>Username:</strong> ${escapedUsername}</p>
+            <p style="margin: 4px 0;"><strong>Employee Code:</strong> ${escapedCode}</p>
+            <p style="margin: 4px 0;"><strong>Department:</strong> ${escapedDept}</p>
+            <p style="margin: 4px 0;"><strong>Designation:</strong> ${escapedDesig}</p>
+          </div>
+          <p style="margin: 20px 0;">
+            <a href="${escapedLoginUrl}" style="display: inline-block; background-color: #2e8b57; color: #ffffff; text-decoration: none; font-weight: 600; padding: 12px 20px; border-radius: 8px;">
+              Sign In to BisTech EMS
+            </a>
+          </p>
+          <p style="font-size: 13px; color: #6b7280;">Use your temporary onboarding password from HR; you will be prompted to set your personal password on first sign-in.</p>
+        </div>
+      `.trim(),
+      devFallbackLog: `[Dev] SMTP not configured. Welcome onboarding email for ${params.to} (${params.username}, ${params.employeeCode})`,
+    });
+  }
+
+  async sendAccountStatusChangedEmail(
+    params: SendAccountStatusChangedEmailParams,
+  ): Promise<void> {
+    const safeName = params.recipientName?.trim() || 'there';
+    const isFrozen = params.accountStatus !== 'active';
+    const statusLabel = isFrozen ? 'Suspended' : 'Active';
+    const loginUrl = `${this.getFrontendUrl()}/login`;
+    const escapedName = this.escapeHtml(safeName);
+    const escapedStatus = this.escapeHtml(statusLabel);
+    const escapedReason = params.reason ? this.escapeHtml(params.reason) : '';
+
+    await this.dispatchNotificationEmailSafely({
+      to: params.to,
+      subject: `BisTech EMS Account Status: ${statusLabel}`,
+      text: [
+        `Hi ${safeName},`,
+        '',
+        `Your BisTech EMS account status has been updated to: ${statusLabel}.`,
+        ...(params.reason ? [`Reason: ${params.reason}`] : []),
+        ...(isFrozen
+          ? ['Your active sessions have been signed out. Contact HR or an administrator for assistance.']
+          : [`You can now sign in at ${loginUrl}.`]),
+      ].join('\n'),
+      html: `
+        <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937; max-width: 560px;">
+          <h2 style="color: #111827; margin-bottom: 12px;">Account Status Updated: ${escapedStatus}</h2>
+          <p>Hi ${escapedName},</p>
+          <p>Your BisTech EMS workspace account is now marked as <strong>${escapedStatus}</strong>.</p>
+          ${escapedReason ? `<p><strong>Note:</strong> ${escapedReason}</p>` : ''}
+          <p style="font-size: 13px; color: #6b7280;">${isFrozen ? 'Active sessions were revoked. Contact HR or your administrator if you have questions.' : `You can sign in anytime at ${this.escapeHtml(loginUrl)}.`}</p>
+        </div>
+      `.trim(),
+      devFallbackLog: `[Dev] SMTP not configured. Account status email for ${params.to}: ${statusLabel}`,
+    });
+  }
+
+  async sendSecurityAlertEmail(params: SendSecurityAlertEmailParams): Promise<void> {
+    const safeName = params.recipientName?.trim() || 'there';
+    const escapedName = this.escapeHtml(safeName);
+    const escapedHeading = this.escapeHtml(params.heading);
+    const escapedSummary = this.escapeHtml(params.summary);
+    const escapedDetail = params.detail ? this.escapeHtml(params.detail) : '';
+
+    await this.dispatchNotificationEmailSafely({
+      to: params.to,
+      subject: params.subject,
+      text: [
+        `Hi ${safeName},`,
+        '',
+        params.summary,
+        ...(params.detail ? ['', params.detail] : []),
+        '',
+        'If this activity was unexpected, reset your password or contact an administrator immediately.',
+      ].join('\n'),
+      html: `
+        <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937; max-width: 560px;">
+          <h2 style="color: #111827; margin-bottom: 12px;">${escapedHeading}</h2>
+          <p>Hi ${escapedName},</p>
+          <p>${escapedSummary}</p>
+          ${escapedDetail ? `<p style="padding: 12px 14px; background-color: #fef3c7; border: 1px solid #fde68a; border-radius: 8px; color: #92400e;">${escapedDetail}</p>` : ''}
+          <p style="font-size: 13px; color: #6b7280;">If this activity was unexpected, change your password or notify an administrator immediately.</p>
+        </div>
+      `.trim(),
+      devFallbackLog: `[Dev] SMTP not configured. Security alert (${params.subject}) for ${params.to}`,
+    });
+  }
+
+  async sendGovernanceUpdateEmail(params: SendGovernanceUpdateEmailParams): Promise<void> {
+    const safeName = params.recipientName?.trim() || 'there';
+    const targetUrl = `${this.getFrontendUrl()}${params.ctaPath ?? '/dashboard'}`;
+    const escapedName = this.escapeHtml(safeName);
+    const escapedHeading = this.escapeHtml(params.heading);
+    const escapedSummary = this.escapeHtml(params.summary);
+    const escapedUrl = this.escapeHtml(targetUrl);
+    const escapedCta = this.escapeHtml(params.ctaLabel ?? 'Open Workspace');
+
+    await this.dispatchNotificationEmailSafely({
+      to: params.to,
+      subject: params.subject,
+      text: [`Hi ${safeName},`, '', params.summary, '', `${params.ctaLabel ?? 'Open Workspace'}: ${targetUrl}`].join('\n'),
+      html: `
+        <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937; max-width: 560px;">
+          <h2 style="color: #111827; margin-bottom: 12px;">${escapedHeading}</h2>
+          <p>Hi ${escapedName},</p>
+          <p>${escapedSummary}</p>
+          <p style="margin: 20px 0;">
+            <a href="${escapedUrl}" style="display: inline-block; background-color: #2e8b57; color: #ffffff; text-decoration: none; font-weight: 600; padding: 10px 18px; border-radius: 8px;">
+              ${escapedCta}
+            </a>
+          </p>
+        </div>
+      `.trim(),
+      devFallbackLog: `[Dev] SMTP not configured. Governance email (${params.subject}) for ${params.to}`,
     });
   }
 }
