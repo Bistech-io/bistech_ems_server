@@ -571,6 +571,11 @@ describe('TasksService', () => {
               requiresReview: true,
               department: { id: DEPT_ID, name: 'Engineering' },
               team: null,
+              creator: {
+                id: 'user-creator-1',
+                displayName: 'Saad Ferozee',
+                email: 'saad@bistech.io',
+              },
             },
             submissions: [
               {
@@ -601,7 +606,15 @@ describe('TasksService', () => {
     expect(res.items[0]).toMatchObject({
       assignmentId: 'asg-1',
       status: 'changes_requested',
-      task: { id: TASK_ID, title: 'Build task board UI' },
+      task: {
+        id: TASK_ID,
+        title: 'Build task board UI',
+        creator: {
+          id: 'user-creator-1',
+          displayName: 'Saad Ferozee',
+          email: 'saad@bistech.io',
+        },
+      },
       latestReview: {
         version: 1,
         reviewStatus: 'changes_requested',
@@ -619,6 +632,11 @@ describe('TasksService', () => {
             title: 'API audit',
             priority: 'high',
             dueDate: new Date('2026-11-26T00:00:00Z'),
+            creator: {
+              id: 'user-creator-1',
+              displayName: 'Saad Ferozee',
+              email: 'saad@bistech.io',
+            },
             assignments: [
               {
                 status: 'in_progress',
@@ -648,6 +666,11 @@ describe('TasksService', () => {
         priority: 'high',
         status: 'in_progress',
         dueDate: '2026-11-26',
+        creator: {
+          id: 'user-creator-1',
+          displayName: 'Saad Ferozee',
+          email: 'saad@bistech.io',
+        },
         assignees: ['Nadia Rahman'],
       },
     ]);

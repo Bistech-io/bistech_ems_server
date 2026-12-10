@@ -1350,6 +1350,7 @@ export class TasksService {
               requiresReview: true,
               department: { select: { id: true, name: true } },
               team: { select: { id: true, name: true } },
+              creator: { select: { id: true, displayName: true, email: true } },
             },
           },
           submissions: {
@@ -1386,6 +1387,7 @@ export class TasksService {
             requiresReview: a.task.requiresReview,
             department: a.task.department,
             team: a.task.team,
+            creator: a.task.creator,
           },
           latestReview: latestSub
             ? {
@@ -1412,6 +1414,7 @@ export class TasksService {
     title: string;
     priority?: 'low' | 'medium' | 'high' | 'urgent';
     dueDate: Date | null;
+    creator?: { id: string; displayName: string; email?: string | null } | null;
     assignments: {
       status: string;
       employee: { firstName: string; lastName: string };
@@ -1438,6 +1441,7 @@ export class TasksService {
       priority: t.priority ?? 'medium',
       status: boardStatus,
       dueDate: t.dueDate ? t.dueDate.toISOString().slice(0, 10) : null,
+      creator: t.creator ?? null,
       assignees: activeAssignments.map((a) =>
         `${a.employee.firstName} ${a.employee.lastName}`.trim(),
       ),
@@ -1490,6 +1494,7 @@ export class TasksService {
         title: true,
         priority: true,
         dueDate: true,
+        creator: { select: { id: true, displayName: true, email: true } },
         assignments: {
           where: { status: { not: 'cancelled' } },
           select: {
@@ -1587,6 +1592,7 @@ export class TasksService {
         title: true,
         priority: true,
         dueDate: true,
+        creator: { select: { id: true, displayName: true, email: true } },
         assignments: {
           where: { status: { not: 'cancelled' } },
           select: {
