@@ -51,9 +51,13 @@ describe('NotificationsController', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('delegates unread-count, markAsRead, and markAllAsRead cleanly', async () => {
+  it('delegates unread-count (with optional workspaceVersion), markAsRead, and markAllAsRead cleanly', async () => {
+    const getUnreadCount = vi
+      .fn()
+      .mockResolvedValueOnce({ unreadCount: 5 })
+      .mockResolvedValueOnce({ unreadCount: 5, workspace: { version: 2 } });
     const service = {
-      getUnreadCount: vi.fn().mockResolvedValue({ unreadCount: 5 }),
+      getUnreadCount,
       markAsRead: vi.fn().mockResolvedValue({
         id: VALID_ID,
         readAt: '2026-12-10T10:00:00.000Z',
@@ -66,6 +70,10 @@ describe('NotificationsController', () => {
 
     const countRes = await controller.getUnreadCount(req);
     expect(countRes.data).toEqual({ unreadCount: 5 });
+
+    const pingRes = await controller.getUnreadCount(req, { workspaceVersion: '1' });
+    expect(getUnreadCount).toHaveBeenLastCalledWith(USER, 1);
+    expect(pingRes.data).toEqual({ unreadCount: 5, workspace: { version: 2 } });
 
     const readRes = await controller.markAsRead(VALID_ID, req);
     expect(readRes.data).toMatchObject({ id: VALID_ID });

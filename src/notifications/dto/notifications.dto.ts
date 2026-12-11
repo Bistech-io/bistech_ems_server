@@ -51,3 +51,12 @@ export const updateNotificationPreferencesSchema = z
 export type UpdateNotificationPreferencesDto = z.infer<
   typeof updateNotificationPreferencesSchema
 >;
+
+export const unreadCountQuerySchema = z.object({
+  workspaceVersion: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.coerce.number().int().min(0).optional(),
+  ),
+});
+
+export type UnreadCountQueryDto = z.infer<typeof unreadCountQuerySchema>;

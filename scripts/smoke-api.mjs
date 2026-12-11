@@ -163,6 +163,8 @@ async function main() {
     ['Summary dashboard (anon)', '/api/v1/dashboard/summary'],
     ['Organization (anon)', '/api/v1/organization'],
     ['Org settings (anon)', '/api/v1/organization/settings'],
+    ['Remote workspace board (anon)', '/api/v1/remote-workspace/board'],
+    ['Remote workspace avatar (anon)', '/api/v1/remote-workspace/avatar'],
   ];
 
   for (const spec of publicChecks) {
@@ -208,6 +210,8 @@ async function main() {
         ['Dashboard /summary (authed)', '/api/v1/dashboard/summary', expectedAuthStatus],
         ['Organization (authed)', '/api/v1/organization', expectedAuthStatus],
         ['Org settings (authed)', '/api/v1/organization/settings', expectedAuthStatus],
+        ['Remote workspace board (authed)', '/api/v1/remote-workspace/board', 200],
+        ['Remote workspace avatar (authed)', '/api/v1/remote-workspace/avatar', [200, 404]],
       ];
 
       for (const [name, p, exp] of authRoutes) {

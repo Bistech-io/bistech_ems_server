@@ -14,6 +14,7 @@ import { TasksModule } from './tasks/index.js';
 import { TeamsModule } from './teams/index.js';
 import { FeedbackModule } from './feedback/index.js';
 import { NotificationsModule } from './notifications/index.js';
+import { RemoteWorkspaceModule } from './remote-workspace/index.js';
 
 @Module({
   imports: [
@@ -30,6 +31,7 @@ import { NotificationsModule } from './notifications/index.js';
     TeamsModule,
     FeedbackModule,
     NotificationsModule,
+    RemoteWorkspaceModule,
   ],
   controllers: [AppController],
   providers: [AppService],

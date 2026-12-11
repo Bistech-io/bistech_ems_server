@@ -139,6 +139,73 @@ enum FeedbackStatus {
   closed
 }
 
+enum RemoteDeskStatus {
+  active
+  brb
+  in_call
+  prayer
+  lunch
+  meeting
+  dnd
+}
+
+enum RemoteAvatarGenderSet {
+  male
+  female
+}
+
+enum RemoteAvatarHairStyle {
+  babri_small
+  babri_medium
+  babri_big
+  female_long
+  female_bun
+}
+
+enum RemoteAvatarHairColor {
+  black
+  dark_brown
+  brown
+  grey
+}
+
+enum RemoteAvatarHeadCovering {
+  none
+  tupi
+  cap
+  hijab
+  orna
+}
+
+enum RemoteAvatarDressStyle {
+  shirt
+  tshirt
+  panjabi
+  kameez
+  kurti
+  abaya
+}
+
+enum RemoteAvatarDressColor {
+  white
+  sky
+  navy
+  maroon
+  green
+  mustard
+  grey
+  black
+}
+
+enum RemoteAvatarDeskItem {
+  plant
+  rubiks_cube
+  toy_car
+  coffee_mug
+  table_lamp
+  pen_pot
+}
+
 // ------------------------------------------------------
 // 1. Identity & RBAC Models
 // ------------------------------------------------------
@@ -161,8 +228,11 @@ model Organization {
   designations  Designation[]
   holidays      Holiday[]
   employees     Employee[]
-  auditLogs     AuditLog[]
-  usersInfo     UserInfo[]
+  auditLogs         AuditLog[]
+  usersInfo         UserInfo[]
+  avatarPreferences AvatarPreference[]
+  remoteDesks       RemoteDesk[]
+  workspaceMeta     WorkspaceMeta?
 
   @@map("organizations")
 }
@@ -354,9 +424,10 @@ model Department {
   organization Organization @relation(fields: [organizationId], references: [id])
   headEmployee Employee?    @relation("DepartmentHead", fields: [organizationId, headEmployeeId], references: [organizationId, id])
 
-  employees Employee[] @relation("DepartmentEmployees")
-  teams     Team[]
-  tasks     Task[]
+  employees   Employee[]   @relation("DepartmentEmployees")
+  teams       Team[]
+  tasks       Task[]
+  remoteDesks RemoteDesk[]
 
   @@unique([organizationId, id])
   @@unique([organizationId, name])
@@ -422,6 +493,8 @@ model Employee {
   teamMemberships           TeamMember[]
   taskAssignments           TaskAssignment[]
   departmentsHeaded         Department[]                @relation("DepartmentHead")
+  avatarPreference          AvatarPreference?
+  remoteDesk                RemoteDesk?
 
   @@unique([organizationId, id])
   @@unique([organizationId, userId])
@@ -564,8 +637,9 @@ model Team {
   department Department @relation(fields: [organizationId, departmentId], references: [organizationId, id])
   creator    User       @relation("TeamCreator", fields: [organizationId, createdBy], references: [organizationId, id])
 
-  members TeamMember[]
-  tasks   Task[]
+  members     TeamMember[]
+  tasks       Task[]
+  remoteDesks RemoteDesk[]
 
   @@unique([organizationId, id])
   @@index([organizationId, departmentId])
@@ -866,4 +940,62 @@ model IdempotencyKey {
   @@id([organizationId, userId, key])
   @@index([createdAt])
   @@map("idempotency_keys")
+}
+
+// ------------------------------------------------------
+// 6. Remote Workspace (Presence Board, No History)
+// ------------------------------------------------------
+
+model AvatarPreference {
+  employeeId     String                   @id @map("employee_id") @db.Uuid
+  organizationId String                   @map("organization_id") @db.Uuid
+  genderSet      RemoteAvatarGenderSet    @default(male) @map("gender_set")
+  hairStyle      RemoteAvatarHairStyle    @map("hair_style")
+  hairColor      RemoteAvatarHairColor    @default(black) @map("hair_color")
+  headCovering   RemoteAvatarHeadCovering @default(none) @map("head_covering")
+  dressStyle     RemoteAvatarDressStyle   @map("dress_style")
+  dressColor     RemoteAvatarDressColor   @map("dress_color")
+  deskItem       RemoteAvatarDeskItem?    @map("desk_item")
+  updatedAt      DateTime                 @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  employee     Employee     @relation(fields: [organizationId, employeeId], references: [organizationId, id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, employeeId])
+  @@map("avatar_preferences")
+}
+
+model RemoteDesk {
+  employeeId      String           @id @map("employee_id") @db.Uuid
+  organizationId  String           @map("organization_id") @db.Uuid
+  departmentId    String?          @map("department_id") @db.Uuid
+  teamId          String?          @map("team_id") @db.Uuid
+  status          RemoteDeskStatus @default(active)
+  statusUpdatedAt DateTime         @default(now()) @map("status_updated_at") @db.Timestamptz()
+  brbUntil        DateTime?        @map("brb_until") @db.Timestamptz()
+  talkText        String?          @map("talk_text") @db.VarChar(80)
+  talkUntil       DateTime?        @map("talk_until") @db.Timestamptz()
+  note            String?          @db.VarChar(100)
+  noteExpiresAt   DateTime?        @map("note_expires_at") @db.Timestamptz()
+  reservedAt      DateTime         @default(now()) @map("reserved_at") @db.Timestamptz()
+  updatedAt       DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  employee     Employee     @relation(fields: [organizationId, employeeId], references: [organizationId, id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  department   Department?  @relation(fields: [organizationId, departmentId], references: [organizationId, id])
+  team         Team?        @relation(fields: [organizationId, teamId], references: [organizationId, id])
+
+  @@unique([organizationId, employeeId])
+  @@index([organizationId, reservedAt])
+  @@map("remote_desks")
+}
+
+model WorkspaceMeta {
+  organizationId   String   @id @map("organization_id") @db.Uuid
+  workspaceVersion Int      @default(0) @map("workspace_version")
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("workspace_meta")
 }

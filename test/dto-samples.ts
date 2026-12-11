@@ -70,8 +70,15 @@ import {
 import { listUsersQuerySchema } from '../src/users/dto/list-users-query.dto.js';
 import {
   listNotificationsQuerySchema,
+  unreadCountQuerySchema,
   updateNotificationPreferencesSchema,
 } from '../src/notifications/dto/notifications.dto.js';
+import {
+  putRemoteAvatarSchema,
+  putRemoteNoteSchema,
+  putRemoteTalkSchema,
+  updateRemoteStatusSchema,
+} from '../src/remote-workspace/dto/remote-workspace.dto.js';
 import {
   createRoleSchema,
   updateRoleSchema,
@@ -1011,6 +1018,105 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
         patch: { digestMode: 'hourly' },
         expectedField: 'digestMode',
       },
+    ],
+  },
+  {
+    name: 'Notifications / unreadCountQuerySchema',
+    schema: unreadCountQuerySchema,
+    baseValid: { workspaceVersion: 5 },
+    shouldPass: [
+      { label: 'accepts empty query {}', payload: {} },
+      { label: 'treats empty string workspaceVersion as undefined', payload: { workspaceVersion: '' }, expectedParsed: { workspaceVersion: undefined } },
+      { label: 'coerces string workspaceVersion', payload: { workspaceVersion: '12' }, expectedParsed: { workspaceVersion: 12 } },
+    ],
+    shouldFail: [
+      { label: 'rejects negative workspaceVersion', patch: { workspaceVersion: -1 }, expectedField: 'workspaceVersion' },
+      { label: 'rejects non-integer workspaceVersion', patch: { workspaceVersion: 1.5 }, expectedField: 'workspaceVersion' },
+    ],
+  },
+
+  // ---------------------------------------------------------------------------
+  // REMOTE WORKSPACE MODULE
+  // ---------------------------------------------------------------------------
+  {
+    name: 'RemoteWorkspace / updateRemoteStatusSchema',
+    schema: updateRemoteStatusSchema,
+    baseValid: { status: 'active' },
+    shouldPass: [
+      { label: 'accepts brb with brbMinutes 15', payload: { status: 'brb', brbMinutes: 15 } },
+      { label: 'accepts dnd without brbMinutes', payload: { status: 'dnd' } },
+    ],
+    shouldFail: [
+      { label: 'rejects brb without brbMinutes', payload: { status: 'brb' }, expectedField: 'brbMinutes' },
+      { label: 'rejects brbMinutes > 60', payload: { status: 'brb', brbMinutes: 61 }, expectedField: 'brbMinutes' },
+      { label: 'rejects brbMinutes on non-brb status', payload: { status: 'lunch', brbMinutes: 10 }, expectedField: 'brbMinutes' },
+      { label: 'rejects custom status', payload: { status: 'coffee' }, expectedField: 'status' },
+    ],
+  },
+  {
+    name: 'RemoteWorkspace / putRemoteTalkSchema',
+    schema: putRemoteTalkSchema,
+    baseValid: { text: 'Anyone free to review PR #142?', minutes: 5 },
+    shouldPass: [
+      {
+        label: 'strips newlines from text',
+        payload: { text: 'Line 1\nLine 2', minutes: 15 },
+        expectedParsed: { text: 'Line 1 Line 2', minutes: 15 },
+      },
+    ],
+    shouldFail: [
+      { label: 'rejects empty text', patch: { text: '   ' }, expectedField: 'text' },
+      { label: 'rejects text > 80 chars', patch: { text: 'a'.repeat(81) }, expectedField: 'text' },
+      { label: 'rejects minutes > 15', patch: { minutes: 16 }, expectedField: 'minutes' },
+      { label: 'rejects minutes < 1', patch: { minutes: 0 }, expectedField: 'minutes' },
+    ],
+  },
+  {
+    name: 'RemoteWorkspace / putRemoteNoteSchema',
+    schema: putRemoteNoteSchema,
+    baseValid: { text: 'Deploying to staging', expiresIn: 'shift_end' },
+    shouldPass: [
+      {
+        label: 'strips newlines and accepts never',
+        payload: { text: 'Quick\nnote', expiresIn: 'never' },
+        expectedParsed: { text: 'Quick note', expiresIn: 'never' },
+      },
+    ],
+    shouldFail: [
+      { label: 'rejects text > 100 chars', patch: { text: 'n'.repeat(101) }, expectedField: 'text' },
+      { label: 'rejects invalid expiresIn', patch: { expiresIn: '2h' }, expectedField: 'expiresIn' },
+    ],
+  },
+  {
+    name: 'RemoteWorkspace / putRemoteAvatarSchema',
+    schema: putRemoteAvatarSchema,
+    baseValid: {
+      genderSet: 'male',
+      hairStyle: 'babri_medium',
+      hairColor: 'black',
+      headCovering: 'tupi',
+      dressStyle: 'panjabi',
+      dressColor: 'white',
+      deskItem: null,
+    },
+    shouldPass: [
+      {
+        label: 'accepts valid female set options',
+        payload: {
+          genderSet: 'female',
+          hairStyle: 'female_bun',
+          hairColor: 'dark_brown',
+          headCovering: 'hijab',
+          dressStyle: 'abaya',
+          dressColor: 'maroon',
+          deskItem: 'coffee_mug',
+        },
+      },
+    ],
+    shouldFail: [
+      { label: 'rejects female hair for male set', patch: { hairStyle: 'female_long' }, expectedField: 'hairStyle' },
+      { label: 'rejects hijab for male set', patch: { headCovering: 'hijab' }, expectedField: 'headCovering' },
+      { label: 'rejects abaya for male set', patch: { dressStyle: 'abaya' }, expectedField: 'dressStyle' },
     ],
   },
 ];

@@ -195,4 +195,26 @@ describe('NotificationsService', () => {
       skipDuplicates: true,
     });
   });
+
+  it('getUnreadCount piggybacks workspace snapshot only when workspaceVersion differs', async () => {
+    const prisma = {
+      notification: { count: vi.fn().mockResolvedValue(2) },
+    } as unknown as PrismaService;
+    const getPingSnapshotIfChanged = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ version: 4, desks: [], zones: [] });
+    const service = new NotificationsService(prisma, {
+      getPingSnapshotIfChanged,
+    } as never);
+
+    expect(await service.getUnreadCount(CALLER)).toEqual({ unreadCount: 2 });
+    expect(getPingSnapshotIfChanged).not.toHaveBeenCalled();
+
+    expect(await service.getUnreadCount(CALLER, 4)).toEqual({ unreadCount: 2 });
+    expect(await service.getUnreadCount(CALLER, 3)).toEqual({
+      unreadCount: 2,
+      workspace: { version: 4, desks: [], zones: [] },
+    });
+  });
 });
