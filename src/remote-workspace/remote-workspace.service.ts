@@ -37,7 +37,7 @@ export interface AvatarPreferenceDto {
   headCovering: RemoteAvatarHeadCovering;
   dressStyle: RemoteAvatarDressStyle;
   dressColor: RemoteAvatarDressColor;
-  deskItem: RemoteAvatarDeskItem | null;
+  deskItems: RemoteAvatarDeskItem[];
 }
 
 export interface RemoteDeskDto {
@@ -99,7 +99,7 @@ export function buildDefaultMaleAvatar(): AvatarPreferenceDto {
     headCovering: pickRandom(MALE_HEAD_COVERINGS),
     dressStyle: pickRandom(MALE_DRESS_STYLES),
     dressColor: pickRandom(DRESS_COLORS),
-    deskItem: null,
+    deskItems: [],
   };
 }
 
@@ -160,14 +160,20 @@ function mapAvatarPreference(pref?: AvatarPreference | null): AvatarPreferenceDt
   if (!pref) {
     return {
       genderSet: 'male',
-      hairStyle: 'babri_medium',
+      hairStyle: 'medium',
       hairColor: 'black',
       headCovering: 'none',
       dressStyle: 'shirt',
       dressColor: 'navy',
-      deskItem: null,
+      deskItems: [],
     };
   }
+  const resolvedItems =
+    Array.isArray(pref.deskItems) && pref.deskItems.length > 0
+      ? [...pref.deskItems]
+      : pref.deskItem
+        ? [pref.deskItem]
+        : [];
   return {
     genderSet: pref.genderSet,
     hairStyle: pref.hairStyle,
@@ -175,7 +181,7 @@ function mapAvatarPreference(pref?: AvatarPreference | null): AvatarPreferenceDt
     headCovering: pref.headCovering,
     dressStyle: pref.dressStyle,
     dressColor: pref.dressColor,
-    deskItem: pref.deskItem ?? null,
+    deskItems: resolvedItems,
   };
 }
 
@@ -541,7 +547,14 @@ export class RemoteWorkspaceService {
           data: {
             employeeId,
             organizationId,
-            ...defaults,
+            genderSet: defaults.genderSet,
+            hairStyle: defaults.hairStyle,
+            hairColor: defaults.hairColor,
+            headCovering: defaults.headCovering,
+            dressStyle: defaults.dressStyle,
+            dressColor: defaults.dressColor,
+            deskItem: defaults.deskItems[0] ?? null,
+            deskItems: defaults.deskItems,
           },
         });
       }
@@ -920,7 +933,14 @@ export class RemoteWorkspaceService {
         data: {
           employeeId: employee.id,
           organizationId: employee.organizationId,
-          ...defaults,
+          genderSet: defaults.genderSet,
+          hairStyle: defaults.hairStyle,
+          hairColor: defaults.hairColor,
+          headCovering: defaults.headCovering,
+          dressStyle: defaults.dressStyle,
+          dressColor: defaults.dressColor,
+          deskItem: defaults.deskItems[0] ?? null,
+          deskItems: defaults.deskItems,
         },
       });
       return mapAvatarPreference(created);
@@ -955,7 +975,8 @@ export class RemoteWorkspaceService {
           headCovering: dto.headCovering,
           dressStyle: dto.dressStyle,
           dressColor: dto.dressColor,
-          deskItem: dto.deskItem,
+          deskItem: dto.deskItems[0] ?? null,
+          deskItems: dto.deskItems,
         },
         update: {
           genderSet: dto.genderSet,
@@ -964,7 +985,8 @@ export class RemoteWorkspaceService {
           headCovering: dto.headCovering,
           dressStyle: dto.dressStyle,
           dressColor: dto.dressColor,
-          deskItem: dto.deskItem,
+          deskItem: dto.deskItems[0] ?? null,
+          deskItems: dto.deskItems,
         },
       });
 

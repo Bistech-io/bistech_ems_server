@@ -12,7 +12,7 @@ export const REMOTE_DESK_STATUSES = [
 
 export const GENDER_SETS = ['male', 'female'] as const;
 
-export const MALE_HAIR_STYLES = ['babri_small', 'babri_medium', 'babri_big'] as const;
+export const MALE_HAIR_STYLES = ['small', 'medium', 'big'] as const;
 export const FEMALE_HAIR_STYLES = ['female_long', 'female_bun'] as const;
 export const ALL_HAIR_STYLES = [...MALE_HAIR_STYLES, ...FEMALE_HAIR_STYLES] as const;
 
@@ -44,7 +44,13 @@ export const DESK_ITEMS = [
   'coffee_mug',
   'table_lamp',
   'pen_pot',
+  'clock',
+  'calendar',
+  'notebook_stack',
+  'water_bottle',
 ] as const;
+
+export const MAX_DESK_ITEMS = 4;
 
 export const NOTE_EXPIRY_OPTIONS = ['1h', '4h', 'shift_end', 'never'] as const;
 
@@ -115,7 +121,10 @@ export const putRemoteAvatarSchema = z
     headCovering: z.enum(ALL_HEAD_COVERINGS),
     dressStyle: z.enum(ALL_DRESS_STYLES),
     dressColor: z.enum(DRESS_COLORS),
-    deskItem: z.enum(DESK_ITEMS).nullable(),
+    deskItems: z
+      .array(z.enum(DESK_ITEMS))
+      .max(MAX_DESK_ITEMS, `Select at most ${MAX_DESK_ITEMS} desk items`)
+      .transform((items) => Array.from(new Set(items))),
   })
   .strict()
   .superRefine((val, ctx) => {

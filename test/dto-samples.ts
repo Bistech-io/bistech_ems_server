@@ -1092,16 +1092,16 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
     schema: putRemoteAvatarSchema,
     baseValid: {
       genderSet: 'male',
-      hairStyle: 'babri_medium',
+      hairStyle: 'medium',
       hairColor: 'black',
       headCovering: 'tupi',
       dressStyle: 'panjabi',
       dressColor: 'white',
-      deskItem: null,
+      deskItems: ['clock'],
     },
     shouldPass: [
       {
-        label: 'accepts valid female set options',
+        label: 'accepts valid female set options with multiple props',
         payload: {
           genderSet: 'female',
           hairStyle: 'female_bun',
@@ -1109,14 +1109,24 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
           headCovering: 'hijab',
           dressStyle: 'abaya',
           dressColor: 'maroon',
-          deskItem: 'coffee_mug',
+          deskItems: ['coffee_mug', 'calendar', 'notebook_stack', 'plant'],
         },
+      },
+      {
+        label: 'deduplicates repeated deskItems',
+        patch: { deskItems: ['clock', 'clock'] },
+        expectedParsed: { deskItems: ['clock'] },
       },
     ],
     shouldFail: [
       { label: 'rejects female hair for male set', patch: { hairStyle: 'female_long' }, expectedField: 'hairStyle' },
       { label: 'rejects hijab for male set', patch: { headCovering: 'hijab' }, expectedField: 'headCovering' },
       { label: 'rejects abaya for male set', patch: { dressStyle: 'abaya' }, expectedField: 'dressStyle' },
+      {
+        label: 'rejects more than 4 deskItems',
+        patch: { deskItems: ['plant', 'clock', 'calendar', 'coffee_mug', 'toy_car'] },
+        expectedField: 'deskItems',
+      },
     ],
   },
 ];
