@@ -35,6 +35,9 @@ describe('AttendanceController Check-out (HTTP)', () => {
   let allowedOfficeIps: string[];
 
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // Pin system Date to a Wednesday workday in Asia/Dhaka so HTTP check-in/out specs stay deterministic on Fri/Sat.
+    vi.setSystemTime(new Date('2026-12-09T04:05:00.000Z'));
     storedTodayRow = null;
     allowedOfficeIps = [];
 
@@ -109,6 +112,7 @@ describe('AttendanceController Check-out (HTTP)', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await app.close();
   });
 
