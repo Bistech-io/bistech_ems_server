@@ -774,6 +774,31 @@ export class EmployeesService {
         });
       }
 
+      if (nextEmploymentStatus === 'inactive' && existing.employmentStatus !== 'inactive') {
+        const txWorkspace = tx as typeof tx & {
+          remoteDesk?: { deleteMany?: (args: unknown) => Promise<{ count: number }> };
+          avatarPreference?: { deleteMany?: (args: unknown) => Promise<{ count: number }> };
+          workspaceMeta?: { upsert?: (args: unknown) => Promise<unknown> };
+        };
+        if (txWorkspace.remoteDesk?.deleteMany) {
+          const deletedDesk = await txWorkspace.remoteDesk.deleteMany({
+            where: { organizationId: orgId, employeeId: id },
+          });
+          if (deletedDesk.count > 0 && txWorkspace.workspaceMeta?.upsert) {
+            await txWorkspace.workspaceMeta.upsert({
+              where: { organizationId: orgId },
+              create: { organizationId: orgId, workspaceVersion: 1 },
+              update: { workspaceVersion: { increment: 1 } },
+            });
+          }
+        }
+        if (txWorkspace.avatarPreference?.deleteMany) {
+          await txWorkspace.avatarPreference.deleteMany({
+            where: { organizationId: orgId, employeeId: id },
+          });
+        }
+      }
+
       const today = new Date();
       if (nextDepartmentId !== existing.departmentId) {
         await tx.employeeEmploymentHistory.create({
@@ -935,6 +960,23 @@ export class EmployeesService {
             revokedReason: 'admin_revoke',
           },
         });
+
+        const txWorkspace = tx as typeof tx & {
+          remoteDesk?: { deleteMany?: (args: unknown) => Promise<{ count: number }> };
+          workspaceMeta?: { upsert?: (args: unknown) => Promise<unknown> };
+        };
+        if (txWorkspace.remoteDesk?.deleteMany) {
+          const deletedDesk = await txWorkspace.remoteDesk.deleteMany({
+            where: { organizationId: orgId, employeeId: id },
+          });
+          if (deletedDesk.count > 0 && txWorkspace.workspaceMeta?.upsert) {
+            await txWorkspace.workspaceMeta.upsert({
+              where: { organizationId: orgId },
+              create: { organizationId: orgId, workspaceVersion: 1 },
+              update: { workspaceVersion: { increment: 1 } },
+            });
+          }
+        }
       }
 
       await tx.auditLog.create({

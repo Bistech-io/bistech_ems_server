@@ -17,6 +17,7 @@ import { z } from 'zod';
 import { AuthGuard } from '../auth/auth.guard.js';
 import {
   listNotificationsQuerySchema,
+  unreadCountQuerySchema,
   updateNotificationPreferencesSchema,
 } from './dto/notifications.dto.js';
 import { NotificationsService } from './notifications.service.js';
@@ -59,8 +60,26 @@ export class NotificationsController {
   }
 
   @Get('unread-count')
-  async getUnreadCount(@Req() req: Request) {
-    const data = await this.notificationsService.getUnreadCount(req.user!);
+  async getUnreadCount(
+    @Req() req: Request,
+    @Query() rawQuery: Record<string, unknown> = {},
+  ) {
+    const parseResult = unreadCountQuerySchema.safeParse(rawQuery);
+    if (!parseResult.success) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        details: parseResult.error.issues.map((issue) => ({
+          field: issue.path.join('.'),
+          message: issue.message,
+        })),
+      });
+    }
+
+    const data = await this.notificationsService.getUnreadCount(
+      req.user!,
+      parseResult.data.workspaceVersion,
+    );
 
     return {
       success: true,

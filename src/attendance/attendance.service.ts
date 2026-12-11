@@ -218,12 +218,37 @@ export class AttendanceService {
       });
     }
 
-    const updated = await this.attendanceRepo.recordWebCheckOut({
+    const checkOutInput = {
       id: existing.id,
       checkOutAt: now,
       note: dto.note,
       ...(clientIp ? { checkOutIp: clientIp } : {}),
-    });
+    };
+
+    const updated = this.prisma?.$transaction
+      ? await this.prisma.$transaction(async (tx) => {
+          const record = await this.attendanceRepo.recordWebCheckOut(checkOutInput, tx);
+          const deleted = await tx.remoteDesk.deleteMany({
+            where: {
+              organizationId,
+              employeeId: context.employeeId,
+            },
+          });
+          if (deleted.count > 0) {
+            await tx.workspaceMeta.upsert({
+              where: { organizationId },
+              create: {
+                organizationId,
+                workspaceVersion: 1,
+              },
+              update: {
+                workspaceVersion: { increment: 1 },
+              },
+            });
+          }
+          return record;
+        })
+      : await this.attendanceRepo.recordWebCheckOut(checkOutInput);
 
     return {
       id: updated.id,

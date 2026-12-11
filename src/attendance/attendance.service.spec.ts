@@ -547,4 +547,57 @@ describe('AttendanceService', () => {
       }),
     );
   });
+
+  it('checkOut deletes reserved remote desk and increments workspaceVersion in the same transaction', async () => {
+    const checkInTime = new Date('2026-11-18T03:05:00Z');
+    const checkOutTime = new Date('2026-11-18T12:15:00Z');
+    const recordWebCheckOut = vi.fn().mockResolvedValue({
+      id: 'att-1',
+      workDate: new Date('2026-11-18T00:00:00Z'),
+      checkInAt: checkInTime,
+      checkOutAt: checkOutTime,
+      status: 'present',
+      source: 'web',
+      lateMinutes: 0,
+      note: null,
+    });
+    const repo = createMockRepo({
+      findRecordByDate: vi.fn().mockResolvedValue({
+        id: 'att-1',
+        workDate: new Date('2026-11-18T00:00:00Z'),
+        checkInAt: checkInTime,
+        checkOutAt: null,
+        status: 'present',
+        source: 'web',
+        lateMinutes: 0,
+        note: null,
+      }),
+      recordWebCheckOut,
+    });
+
+    const deleteMany = vi.fn().mockResolvedValue({ count: 1 });
+    const upsert = vi.fn().mockResolvedValue({ workspaceVersion: 2 });
+    const prismaMock = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          remoteDesk: { deleteMany },
+          workspaceMeta: { upsert },
+        }),
+      ),
+    };
+
+    const service = new AttendanceService(repo, prismaMock as never);
+    const result = await service.checkOut(ORG_ID, USER_ID, {}, checkOutTime);
+
+    expect(result.checkOutAt).toBe(checkOutTime.toISOString());
+    expect(recordWebCheckOut).toHaveBeenCalledTimes(1);
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: { organizationId: ORG_ID, employeeId: EMP_ID },
+    });
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: ORG_ID },
+      }),
+    );
+  });
 });

@@ -1,7 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { RemoteWorkspaceService } from '../remote-workspace/remote-workspace.service.js';
 import {
   NOTIFICATION_MUTEABLE_CATEGORIES,
   type ListNotificationsQueryDto,
@@ -133,7 +134,10 @@ const DEFAULT_MUTED_CATEGORIES: NotificationMuteableCategory[] = [];
 
 @Injectable()
 export class NotificationsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly remoteWorkspaceService?: RemoteWorkspaceService,
+  ) {}
 
   private async ensurePreferencesTable(): Promise<boolean> {
     if (typeof this.prisma.$executeRawUnsafe !== 'function') return false;
@@ -377,7 +381,7 @@ export class NotificationsService {
     };
   }
 
-  async getUnreadCount(caller: AuthenticatedUser) {
+  async getUnreadCount(caller: AuthenticatedUser, workspaceVersion?: number) {
     const unreadCount = await this.prisma.notification.count({
       where: {
         organizationId: caller.organizationId,
@@ -386,7 +390,20 @@ export class NotificationsService {
       },
     });
 
-    return { unreadCount };
+    if (workspaceVersion === undefined || !this.remoteWorkspaceService) {
+      return { unreadCount };
+    }
+
+    const workspace = await this.remoteWorkspaceService.getPingSnapshotIfChanged(
+      caller.organizationId,
+      workspaceVersion,
+    );
+
+    if (!workspace) {
+      return { unreadCount };
+    }
+
+    return { unreadCount, workspace };
   }
 
   async markAsRead(id: string, caller: AuthenticatedUser) {

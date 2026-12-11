@@ -280,25 +280,29 @@ export class AttendanceRepository {
     }
   }
 
-  async recordWebCheckOut(input: {
-    id: string;
-    checkOutAt: Date;
-    note?: string;
-    checkOutIp?: string | null;
-  }): Promise<StoredAttendanceRow> {
+  async recordWebCheckOut(
+    input: {
+      id: string;
+      checkOutAt: Date;
+      note?: string;
+      checkOutIp?: string | null;
+    },
+    tx?: Pick<PrismaService, 'attendanceRecord'>,
+  ): Promise<StoredAttendanceRow> {
     const data = {
       checkOutAt: input.checkOutAt,
       ...(input.note !== undefined ? { note: input.note } : {}),
       ...(input.checkOutIp ? { checkOutIp: input.checkOutIp } : {}),
     };
+    const db = tx ?? this.prisma;
     try {
-      return await this.prisma.attendanceRecord.update({
+      return await db.attendanceRecord.update({
         where: { id: input.id },
         data,
         select: FULL_RECORD_SELECT,
       });
     } catch (err) {
-      if (!isMissingAttendanceSecurityColumnError(err)) throw err;
+      if (tx || !isMissingAttendanceSecurityColumnError(err)) throw err;
       await this.ensureAttendanceSecurityColumns();
       return this.prisma.attendanceRecord.update({
         where: { id: input.id },

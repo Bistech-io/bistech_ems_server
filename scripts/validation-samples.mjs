@@ -227,6 +227,44 @@ export const PROTECTED_INVALID_PROBES = [
     body: { timezone: 'Mars/Olympus' },
     expectedField: 'timezone',
   },
+
+  // Remote Workspace
+  {
+    name: 'Remote workspace BRB missing minutes',
+    method: 'PATCH',
+    path: '/api/v1/remote-workspace/status',
+    body: { status: 'brb' },
+    expectedField: 'brbMinutes',
+  },
+  {
+    name: 'Remote workspace talk minutes > 15',
+    method: 'PUT',
+    path: '/api/v1/remote-workspace/talk',
+    body: { text: 'Quick check', minutes: 20 },
+    expectedField: 'minutes',
+  },
+  {
+    name: 'Remote workspace note bad expiry',
+    method: 'PUT',
+    path: '/api/v1/remote-workspace/note',
+    body: { text: 'Deploying soon', expiresIn: '2h' },
+    expectedField: 'expiresIn',
+  },
+  {
+    name: 'Remote workspace avatar gender/hair mismatch',
+    method: 'PUT',
+    path: '/api/v1/remote-workspace/avatar',
+    body: {
+      genderSet: 'male',
+      hairStyle: 'female_long',
+      hairColor: 'black',
+      headCovering: 'none',
+      dressStyle: 'shirt',
+      dressColor: 'navy',
+      deskItem: null,
+    },
+    expectedField: 'hairStyle',
+  },
 ];
 
 export const READ_QUERY_VALID_PROBES = [
@@ -273,6 +311,10 @@ export const READ_QUERY_VALID_PROBES = [
   {
     name: 'Query users valid pagination',
     path: '/api/v1/users?page=1&limit=10',
+  },
+  {
+    name: 'Query notifications unread-count with workspaceVersion=0',
+    path: '/api/v1/notifications/unread-count?workspaceVersion=0',
   },
 ];
 
