@@ -155,9 +155,9 @@ enum RemoteAvatarGenderSet {
 }
 
 enum RemoteAvatarHairStyle {
-  babri_small
-  babri_medium
-  babri_big
+  small
+  medium
+  big
   female_long
   female_bun
 }
@@ -204,6 +204,10 @@ enum RemoteAvatarDeskItem {
   coffee_mug
   table_lamp
   pen_pot
+  clock
+  calendar
+  notebook_stack
+  water_bottle
 }
 
 // ------------------------------------------------------
@@ -956,6 +960,7 @@ model AvatarPreference {
   dressStyle     RemoteAvatarDressStyle   @map("dress_style")
   dressColor     RemoteAvatarDressColor   @map("dress_color")
   deskItem       RemoteAvatarDeskItem?    @map("desk_item")
+  deskItems      RemoteAvatarDeskItem[]   @default([]) @map("desk_items")
   updatedAt      DateTime                 @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
 
   employee     Employee     @relation(fields: [organizationId, employeeId], references: [organizationId, id], onDelete: Cascade)
