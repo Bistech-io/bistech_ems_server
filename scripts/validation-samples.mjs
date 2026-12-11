@@ -261,7 +261,7 @@ export const PROTECTED_INVALID_PROBES = [
       headCovering: 'none',
       dressStyle: 'shirt',
       dressColor: 'navy',
-      deskItem: null,
+      deskItems: ['clock'],
     },
     expectedField: 'hairStyle',
   },

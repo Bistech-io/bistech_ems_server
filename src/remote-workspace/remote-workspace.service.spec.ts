@@ -36,12 +36,13 @@ const DEFAULT_AVATAR_ROW = {
   employeeId: EMP_ID,
   organizationId: ORG_ID,
   genderSet: 'male' as const,
-  hairStyle: 'babri_medium' as const,
+  hairStyle: 'medium' as const,
   hairColor: 'black' as const,
   headCovering: 'none' as const,
   dressStyle: 'shirt' as const,
   dressColor: 'navy' as const,
   deskItem: null,
+  deskItems: [],
   updatedAt: new Date('2026-12-12T03:00:00.000Z'),
 };
 
@@ -86,11 +87,11 @@ describe('RemoteWorkspaceService', () => {
     for (let i = 0; i < 20; i += 1) {
       const pref = buildDefaultMaleAvatar();
       expect(pref.genderSet).toBe('male');
-      expect(['babri_small', 'babri_medium', 'babri_big']).toContain(pref.hairStyle);
+      expect(['small', 'medium', 'big']).toContain(pref.hairStyle);
       expect(pref.hairColor).toBe('black');
       expect(['none', 'tupi', 'cap']).toContain(pref.headCovering);
       expect(['shirt', 'tshirt', 'panjabi']).toContain(pref.dressStyle);
-      expect(pref.deskItem).toBeNull();
+      expect(pref.deskItems).toEqual([]);
     }
   });
 
@@ -308,6 +309,7 @@ describe('RemoteWorkspaceService', () => {
       dressStyle: 'abaya',
       dressColor: 'maroon',
       deskItem: 'coffee_mug',
+      deskItems: ['coffee_mug', 'clock', 'calendar'],
     });
     const upsertMeta = vi.fn().mockResolvedValue({ workspaceVersion: 9 });
 
@@ -333,7 +335,7 @@ describe('RemoteWorkspaceService', () => {
         headCovering: 'hijab',
         dressStyle: 'abaya',
         dressColor: 'maroon',
-        deskItem: 'coffee_mug',
+        deskItems: ['coffee_mug', 'clock', 'calendar'],
       },
       now,
     );
@@ -348,7 +350,7 @@ describe('RemoteWorkspaceService', () => {
       headCovering: 'hijab',
       dressStyle: 'abaya',
       dressColor: 'maroon',
-      deskItem: 'coffee_mug',
+      deskItems: ['coffee_mug', 'clock', 'calendar'],
     });
   });
 

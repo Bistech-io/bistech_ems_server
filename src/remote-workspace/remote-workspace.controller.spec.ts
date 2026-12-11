@@ -64,7 +64,7 @@ describe('RemoteWorkspaceController', () => {
           headCovering: 'hijab',
           dressStyle: 'abaya',
           dressColor: 'navy',
-          deskItem: null,
+          deskItems: ['clock', 'notebook_stack'],
         })
       ).data,
     ).toMatchObject({ version: 8 });
@@ -94,7 +94,7 @@ describe('RemoteWorkspaceController', () => {
         headCovering: 'none',
         dressStyle: 'shirt',
         dressColor: 'navy',
-        deskItem: null,
+        deskItems: [],
       }),
     ).rejects.toThrow(BadRequestException);
   });
