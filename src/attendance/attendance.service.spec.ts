@@ -485,10 +485,10 @@ describe('AttendanceService', () => {
     expect(repeatRecord.lateMinutes).toBe(12);
   });
 
-  it('emits attendance.late and attendance.late_pattern when monthly late threshold reaches 3', async () => {
+  it('does not emit attendance.late or attendance.late_pattern notifications on late check-in', async () => {
     const lateInstant = new Date('2026-11-18T03:27:00Z'); // 09:27 Asia/Dhaka
     const upsertNotif = vi.fn().mockResolvedValue({});
-    const createManyNotifs = vi.fn().mockResolvedValue({ count: 2 });
+    const createManyNotifs = vi.fn().mockResolvedValue({ count: 0 });
 
     const repo = createMockRepo({
       findFirstCheckInDate: vi.fn().mockResolvedValue(new Date('2026-11-01T00:00:00Z')),
@@ -514,38 +514,12 @@ describe('AttendanceService', () => {
     };
 
     const service = new AttendanceService(repo, prismaMock as never);
-    await service.checkIn(ORG_ID, USER_ID, {}, lateInstant);
+    const record = await service.checkIn(ORG_ID, USER_ID, {}, lateInstant);
 
-    expect(upsertNotif).toHaveBeenCalledWith(
-      expect.objectContaining({
-        create: expect.objectContaining({
-          userId: USER_ID,
-          type: 'attendance.late',
-        }),
-      }),
-    );
-    expect(createManyNotifs).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.arrayContaining([
-          expect.objectContaining({
-            userId: 'head-user-1',
-            type: 'attendance.late_pattern',
-            payload: expect.objectContaining({
-              employeeId: EMP_ID,
-              href: expect.stringContaining(`/attendance/employees?employeeId=${EMP_ID}`),
-            }),
-          }),
-          expect.objectContaining({
-            userId: 'hr-user-1',
-            type: 'attendance.late_pattern',
-            payload: expect.objectContaining({
-              employeeId: EMP_ID,
-              href: expect.stringContaining(`/attendance/employees?employeeId=${EMP_ID}`),
-            }),
-          }),
-        ]),
-      }),
-    );
+    expect(record.status).toBe('late');
+    expect(record.lateMinutes).toBe(12);
+    expect(upsertNotif).not.toHaveBeenCalled();
+    expect(createManyNotifs).not.toHaveBeenCalled();
   });
 
   it('checkOut deletes reserved remote desk and increments workspaceVersion in the same transaction', async () => {
