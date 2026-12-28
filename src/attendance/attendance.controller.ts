@@ -19,6 +19,7 @@ import { AttendanceService } from './attendance.service.js';
 import {
   attendanceListQuerySchema,
   attendanceSummaryQuerySchema,
+  firstCheckInsQuerySchema,
 } from './dto/attendance-list-query.dto.js';
 import { attendanceMeQuerySchema } from './dto/attendance-me-query.dto.js';
 import { checkInSchema } from './dto/check-in.dto.js';
@@ -129,6 +130,46 @@ export class AttendanceController {
       success: true,
       message: 'Employee attendance board retrieved',
       data: board,
+      meta: null,
+    };
+  }
+
+  @Get('me/first-check-in')
+  async getMyFirstCheckIn(@Req() req: Request) {
+    const caller = req.user!;
+    const data = await this.attendanceService.getMyFirstCheckIn(
+      caller.organizationId,
+      caller.userId,
+    );
+
+    return {
+      success: true,
+      message: 'First check-in retrieved',
+      data,
+      meta: null,
+    };
+  }
+
+  @Get('first-check-ins')
+  async listFirstCheckIns(@Req() req: Request, @Query() rawQuery: Record<string, unknown>) {
+    const parseResult = firstCheckInsQuerySchema.safeParse(rawQuery);
+    if (!parseResult.success) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        details: parseResult.error.issues.map((issue) => ({
+          field: issue.path.join('.'),
+          message: issue.message,
+        })),
+      });
+    }
+
+    const data = await this.attendanceService.listFirstCheckIns(req.user!, parseResult.data);
+
+    return {
+      success: true,
+      message: 'First check-ins retrieved',
+      data,
       meta: null,
     };
   }

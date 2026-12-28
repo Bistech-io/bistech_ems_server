@@ -86,22 +86,32 @@ export function isOrgWorkingDate(
   return true;
 }
 
+const zonedFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** Building an Intl formatter is expensive, so one is kept per timezone. */
+function getZonedFormatter(timezone: string): Intl.DateTimeFormat {
+  let formatter = zonedFormatters.get(timezone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    zonedFormatters.set(timezone, formatter);
+  }
+  return formatter;
+}
+
 export function getOrgZonedParts(
   instant: Date,
   timezone: string,
 ): { dateStr: string; minutesSinceMidnight: number; dayOfWeek: number } {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-
-  const parts = formatter.formatToParts(instant);
+  const parts = getZonedFormatter(timezone).formatToParts(instant);
   const map: Record<string, string> = {};
   for (const part of parts) {
     if (part.type !== 'literal') {
@@ -287,7 +297,18 @@ export function buildAttendanceBoard(input: BuildAttendanceBoardInput): {
   let absentDays = 0;
   let expectedWorkingDays = 0;
 
-  for (const isoDate of enumerateIsoDates(input.from, input.to)) {
+  // Days outside [first stored/tracked day, last stored day or today] can never produce a record,
+  // so long ranges (e.g. "since 2020") skip them instead of checking every calendar day.
+  let firstRelevant = effectiveFirstCheckInDate;
+  let lastRelevant = todayDateStr;
+  for (const isoDate of storedByDate.keys()) {
+    if (!firstRelevant || isoDate < firstRelevant) firstRelevant = isoDate;
+    if (isoDate > lastRelevant) lastRelevant = isoDate;
+  }
+  const scanFrom = firstRelevant && firstRelevant > input.from ? firstRelevant : input.from;
+  const scanTo = lastRelevant < input.to ? lastRelevant : input.to;
+
+  for (const isoDate of firstRelevant ? enumerateIsoDates(scanFrom, scanTo) : []) {
     const stored = storedByDate.get(isoDate);
     const working = isWorkingDay(isoDate);
     const tracked = isWithinTrackingWindow(isoDate);
