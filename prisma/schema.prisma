@@ -372,6 +372,7 @@ model UserSession {
 
   @@index([familyId])
   @@index([absoluteExpiresAt])
+  @@index([userId])
   @@map("user_sessions")
 }
 
@@ -664,6 +665,8 @@ model TeamMember {
   employee Employee @relation(fields: [organizationId, employeeId], references: [organizationId, id])
   addedByUser User  @relation("TeamMemberAddedBy", fields: [organizationId, addedBy], references: [organizationId, id])
 
+  @@index([organizationId, employeeId, removedAt])
+  @@index([organizationId, teamId, removedAt])
   @@map("team_members")
 }
 
@@ -697,6 +700,7 @@ model Task {
   @@index([organizationId, departmentId, status, dueDate])
   @@index([teamId])
   @@index([createdBy])
+  @@index([organizationId, createdAt(sort: Desc)])
   @@map("tasks")
 }
 
@@ -764,6 +768,7 @@ model TaskSubmission {
   reviewer   User?          @relation("TaskSubmissionReviewer", fields: [organizationId, reviewedBy], references: [organizationId, id])
 
   @@unique([assignmentId, version])
+  @@index([organizationId, reviewStatus])
   @@map("task_submissions")
 }
 
@@ -889,6 +894,7 @@ model Notification {
 
   @@unique([userId, dedupeKey])
   @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([userId, readAt])
   @@map("notifications")
 }
 
