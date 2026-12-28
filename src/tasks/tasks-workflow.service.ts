@@ -43,42 +43,43 @@ export class TasksWorkflowService {
     const isDeptHead =
       isDepartmentHeadRole(caller.roles) ||
       (!isSuperAdmin && hasPermission(caller, 'task.read', 'department'));
-    const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
-
-    const assignment = await this.prisma.taskAssignment.findUnique({
-      where: {
-        organizationId_id: { organizationId: orgId, id: assignmentId },
-      },
-      include: {
-        task: {
-          include: {
-            department: { select: { id: true, name: true } },
-            team: { select: { id: true, name: true } },
-            creator: { select: { id: true, displayName: true } },
+    const [callerCtx, assignment] = await Promise.all([
+      this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId),
+      this.prisma.taskAssignment.findUnique({
+        where: {
+          organizationId_id: { organizationId: orgId, id: assignmentId },
+        },
+        include: {
+          task: {
+            include: {
+              department: { select: { id: true, name: true } },
+              team: { select: { id: true, name: true } },
+              creator: { select: { id: true, displayName: true } },
+            },
+          },
+          employee: {
+            select: {
+              id: true,
+              employeeCode: true,
+              firstName: true,
+              lastName: true,
+            },
+          },
+          submissions: {
+            orderBy: { version: 'desc' },
+            include: {
+              reviewer: { select: { id: true, displayName: true } },
+            },
+          },
+          statusEvents: {
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            include: {
+              actor: { select: { id: true, displayName: true } },
+            },
           },
         },
-        employee: {
-          select: {
-            id: true,
-            employeeCode: true,
-            firstName: true,
-            lastName: true,
-          },
-        },
-        submissions: {
-          orderBy: { version: 'desc' },
-          include: {
-            reviewer: { select: { id: true, displayName: true } },
-          },
-        },
-        statusEvents: {
-          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          include: {
-            actor: { select: { id: true, displayName: true } },
-          },
-        },
-      },
-    });
+      }),
+    ]);
 
     if (!assignment) {
       throw new NotFoundException({
