@@ -15,6 +15,7 @@ import {
   isDepartmentHeadRoleName,
 } from '../auth/role.utils.js';
 import { MailService } from '../common/mail/mail.service.js';
+import { runInBackground } from '../common/utils/background.util.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import type { ListUsersQueryDto } from './dto/list-users-query.dto.js';
@@ -849,15 +850,17 @@ export class UsersService {
       result.email &&
       typeof this.mailService?.sendGovernanceUpdateEmail === 'function'
     ) {
-      await this.mailService.sendGovernanceUpdateEmail({
-        to: result.email,
-        recipientName: result.displayName,
-        subject: 'Your BisTech EMS workspace roles were updated',
-        heading: 'Workspace Permissions Updated',
-        summary: `An administrator updated your BisTech EMS roles to: ${result.roles.join(', ')}.`,
-        ctaLabel: 'Open Dashboard',
-        ctaPath: '/dashboard',
-      });
+      await runInBackground('Governance update email', () =>
+        this.mailService.sendGovernanceUpdateEmail({
+          to: result.email,
+          recipientName: result.displayName,
+          subject: 'Your BisTech EMS workspace roles were updated',
+          heading: 'Workspace Permissions Updated',
+          summary: `An administrator updated your BisTech EMS roles to: ${result.roles.join(', ')}.`,
+          ctaLabel: 'Open Dashboard',
+          ctaPath: '/dashboard',
+        }),
+      );
     }
 
     return {

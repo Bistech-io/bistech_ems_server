@@ -32,15 +32,30 @@ const EMPLOYEE_CALLER: AuthenticatedUser = {
   roles: ['employee'],
 };
 
+/** Mimics Postgres: returns one row per inserted assignment, with its employee joined in. */
+function mockAssignmentBatch() {
+  return vi.fn(
+    async ({ data }: { data: Array<{ employeeId: string; status: string }> }) =>
+      data.map((row, index) => ({
+        id: `asg-${index + 1}`,
+        status: row.status,
+        employeeId: row.employeeId,
+        employee: {
+          id: row.employeeId,
+          employeeCode: `BST-1000${index + 1}`,
+          firstName: 'Test',
+          lastName: `Employee ${index + 1}`,
+        },
+      })),
+  );
+}
+
 describe('TasksService', () => {
   it('allows regular employee and custom roles to create individual multi-assignee tasks across departments', async () => {
     const emp2Id = '99999999-9999-4999-8999-999999999991';
     const emp2UserId = '88888888-8888-4888-8888-888888888881';
     const otherDeptId = '77777777-7777-4777-8777-777777777771';
-    const assignmentCreate = vi
-      .fn()
-      .mockResolvedValueOnce({ id: 'asg-emp-1' })
-      .mockResolvedValueOnce({ id: 'asg-emp-2' });
+    const assignmentCreate = mockAssignmentBatch();
 
     const prisma = {
       employee: {
@@ -66,9 +81,9 @@ describe('TasksService', () => {
               createdAt: new Date('2026-12-01T06:00:00Z'),
             }),
           },
-          taskAssignment: { create: assignmentCreate },
-          taskStatusEvent: { create: vi.fn().mockResolvedValue({}) },
-          notification: { create: vi.fn().mockResolvedValue({}) },
+          taskAssignment: { createManyAndReturn: assignmentCreate },
+          taskStatusEvent: { createMany: vi.fn().mockResolvedValue({}) },
+          notification: { createMany: vi.fn().mockResolvedValue({}) },
           auditLog: { create: vi.fn().mockResolvedValue({}) },
         }),
       ),
@@ -97,7 +112,8 @@ describe('TasksService', () => {
       assignmentType: 'individual',
       progress: { done: 0, total: 2 },
     });
-    expect(assignmentCreate).toHaveBeenCalledTimes(2);
+    expect(assignmentCreate).toHaveBeenCalledTimes(1);
+    expect(assignmentCreate.mock.calls[0][0].data).toHaveLength(2);
   });
 
   it('allows custom role or employee creator to assign active org employee via assignTask and list assignee options', async () => {
@@ -247,7 +263,7 @@ describe('TasksService', () => {
   });
 
   it('creates individual task for Super Admin with assignment, status event, notification, and audit log', async () => {
-    const assignmentCreate = vi.fn().mockResolvedValue({ id: 'asg-1' });
+    const assignmentCreate = mockAssignmentBatch();
     const eventCreate = vi.fn().mockResolvedValue({});
     const notifCreate = vi.fn().mockResolvedValue({});
     const auditCreate = vi.fn().mockResolvedValue({});
@@ -278,9 +294,9 @@ describe('TasksService', () => {
               createdAt: new Date('2026-11-23T05:00:00Z'),
             }),
           },
-          taskAssignment: { create: assignmentCreate },
-          taskStatusEvent: { create: eventCreate },
-          notification: { create: notifCreate },
+          taskAssignment: { createManyAndReturn: assignmentCreate },
+          taskStatusEvent: { createMany: eventCreate },
+          notification: { createMany: notifCreate },
           auditLog: { create: auditCreate },
         }),
       ),
@@ -406,7 +422,7 @@ describe('TasksService', () => {
   });
 
   it('allows Employee and HR Manager to create self tasks with requiresReview defaulting to false', async () => {
-    const assignmentCreate = vi.fn().mockResolvedValue({ id: 'asg-self' });
+    const assignmentCreate = mockAssignmentBatch();
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
@@ -425,9 +441,9 @@ describe('TasksService', () => {
               createdAt: new Date('2026-11-23T05:00:00Z'),
             }),
           },
-          taskAssignment: { create: assignmentCreate },
-          taskStatusEvent: { create: vi.fn().mockResolvedValue({}) },
-          notification: { create: vi.fn() },
+          taskAssignment: { createManyAndReturn: assignmentCreate },
+          taskStatusEvent: { createMany: vi.fn().mockResolvedValue({}) },
+          notification: { createMany: vi.fn() },
           auditLog: { create: vi.fn().mockResolvedValue({}) },
         }),
       ),
@@ -467,7 +483,7 @@ describe('TasksService', () => {
       roles: ['department_head'],
     };
 
-    const assignmentCreate = vi.fn().mockResolvedValue({ id: 'asg-team' });
+    const assignmentCreate = mockAssignmentBatch();
     const prisma = {
       team: {
         findFirst: vi
@@ -503,9 +519,9 @@ describe('TasksService', () => {
               createdAt: new Date('2026-11-23T05:00:00Z'),
             }),
           },
-          taskAssignment: { create: assignmentCreate },
-          taskStatusEvent: { create: vi.fn().mockResolvedValue({}) },
-          notification: { create: vi.fn().mockResolvedValue({}) },
+          taskAssignment: { createManyAndReturn: assignmentCreate },
+          taskStatusEvent: { createMany: vi.fn().mockResolvedValue({}) },
+          notification: { createMany: vi.fn().mockResolvedValue({}) },
           auditLog: { create: vi.fn().mockResolvedValue({}) },
         }),
       ),
@@ -535,7 +551,8 @@ describe('TasksService', () => {
       requiresReview: true,
       progress: { done: 0, total: 2 },
     });
-    expect(assignmentCreate).toHaveBeenCalledTimes(2);
+    expect(assignmentCreate).toHaveBeenCalledTimes(1);
+    expect(assignmentCreate.mock.calls[0][0].data).toHaveLength(2);
 
     await expect(
       service.createTask(
@@ -866,10 +883,7 @@ describe('TasksService', () => {
   it('creates individual task assigned to multiple employees via assigneeIds', async () => {
     const emp2Id = '99999999-9999-4999-8999-999999999999';
     const emp2UserId = '88888888-8888-4888-8888-888888888888';
-    const assignmentCreate = vi
-      .fn()
-      .mockResolvedValueOnce({ id: 'asg-1' })
-      .mockResolvedValueOnce({ id: 'asg-2' });
+    const assignmentCreate = mockAssignmentBatch();
     const eventCreate = vi.fn().mockResolvedValue({});
     const notifCreate = vi.fn().mockResolvedValue({});
 
@@ -897,9 +911,9 @@ describe('TasksService', () => {
               createdAt: new Date('2026-12-01T05:00:00Z'),
             }),
           },
-          taskAssignment: { create: assignmentCreate },
-          taskStatusEvent: { create: eventCreate },
-          notification: { create: notifCreate },
+          taskAssignment: { createManyAndReturn: assignmentCreate },
+          taskStatusEvent: { createMany: eventCreate },
+          notification: { createMany: notifCreate },
           auditLog: { create: vi.fn().mockResolvedValue({}) },
         }),
       ),
@@ -939,34 +953,24 @@ describe('TasksService', () => {
       progress: { done: 0, total: 2 },
     });
     expect(created.assignments).toHaveLength(2);
-    expect(assignmentCreate).toHaveBeenCalledTimes(2);
-    expect(eventCreate).toHaveBeenCalledTimes(2);
-    expect(notifCreate).toHaveBeenCalledTimes(2);
+    expect(assignmentCreate).toHaveBeenCalledTimes(1);
+    expect(assignmentCreate.mock.calls[0][0].data).toHaveLength(2);
+    expect(eventCreate).toHaveBeenCalledTimes(1);
+    expect(eventCreate.mock.calls[0][0].data).toHaveLength(2);
+    expect(notifCreate).toHaveBeenCalledTimes(1);
+    expect(
+      notifCreate.mock.calls[0][0].data.map((row: { userId: string }) => row.userId),
+    ).toEqual([EMP_USER_ID, emp2UserId]);
   });
 
   it('creates a task with initial subTasks and returns subTaskProgress in createTask and listTasks', async () => {
-    const subTaskCreate = vi
-      .fn()
-      .mockResolvedValueOnce({
-        id: 'sub-1',
-        taskId: TASK_ID,
-        title: 'Prepare checklist',
-        description: null,
-        status: 'COMPLETED',
-        completedAt: new Date('2026-12-01T06:00:00Z'),
-        createdAt: new Date('2026-12-01T06:00:00Z'),
-        updatedAt: new Date('2026-12-01T06:00:00Z'),
-      })
-      .mockResolvedValueOnce({
-        id: 'sub-2',
-        taskId: TASK_ID,
-        title: 'Notify stakeholders',
-        description: null,
-        status: 'PENDING',
-        completedAt: null,
-        createdAt: new Date('2026-12-01T06:01:00Z'),
-        updatedAt: new Date('2026-12-01T06:01:00Z'),
-      });
+    // Returned in reverse to prove the entered order is restored from createdAt.
+    const subTaskCreate = vi.fn(
+      async ({ data }: { data: Array<Record<string, unknown> & { createdAt: Date }> }) =>
+        data
+          .map((row, index) => ({ ...row, id: `sub-${index + 1}`, updatedAt: row.createdAt }))
+          .reverse(),
+    );
 
     const prisma = {
       employee: {
@@ -1026,21 +1030,10 @@ describe('TasksService', () => {
               createdAt: new Date('2026-12-01T06:00:00Z'),
             }),
           },
-          taskAssignment: {
-            create: vi.fn().mockResolvedValue({
-              id: 'asg-1',
-              status: 'todo',
-              employee: {
-                id: EMP_ID,
-                employeeCode: 'BST-10003',
-                firstName: 'Mehedi',
-                lastName: 'Alam',
-              },
-            }),
-          },
-          taskStatusEvent: { create: vi.fn().mockResolvedValue({}) },
-          notification: { create: vi.fn().mockResolvedValue({}) },
-          subTask: { create: subTaskCreate },
+          taskAssignment: { createManyAndReturn: mockAssignmentBatch() },
+          taskStatusEvent: { createMany: vi.fn().mockResolvedValue({}) },
+          notification: { createMany: vi.fn().mockResolvedValue({}) },
+          subTask: { createManyAndReturn: subTaskCreate },
           auditLog: { create: vi.fn().mockResolvedValue({}) },
         }),
       ),
@@ -1083,7 +1076,7 @@ describe('TasksService', () => {
       SUPER_ADMIN,
     );
 
-    expect(subTaskCreate).toHaveBeenCalledTimes(2);
+    expect(subTaskCreate).toHaveBeenCalledTimes(1);
     expect(created.subTaskProgress).toEqual({
       total: 2,
       completed: 1,
@@ -1091,7 +1084,10 @@ describe('TasksService', () => {
       pending: 1,
       completionPercentage: 50,
     });
-    expect(created.subTasks).toHaveLength(2);
+    expect(created.subTasks.map((sub: { title: string }) => sub.title)).toEqual([
+      'Prepare checklist',
+      'Notify stakeholders',
+    ]);
 
     const listed = await service.listTasks(SUPER_ADMIN, {
       page: 1,

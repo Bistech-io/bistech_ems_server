@@ -9,6 +9,7 @@ import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import { isDepartmentHeadRole } from '../auth/role.utils.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { runInBackground } from '../common/utils/background.util.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import type {
   CreateFeedbackCommentDto,
@@ -55,13 +56,16 @@ export class FeedbackService {
     );
   }
 
+  /** Expired notices are already filtered out of every read, so this never delays a response. */
   private async purgeExpiredNotices(organizationId: string, now: Date = new Date()): Promise<void> {
-    await this.prisma.boardNotice.deleteMany({
-      where: {
-        organizationId,
-        pinExpiresAt: { lte: now },
-      },
-    });
+    await runInBackground('Expired notice purge', () =>
+      this.prisma.boardNotice.deleteMany({
+        where: {
+          organizationId,
+          pinExpiresAt: { lte: now },
+        },
+      }),
+    );
   }
 
   private mapNotice(item: {
@@ -414,8 +418,7 @@ export class FeedbackService {
     const orgId = caller.organizationId;
     const now = new Date();
 
-    // Permanently remove any pinned notices whose timeout has elapsed
-    await this.purgeExpiredNotices(orgId, now);
+    const purge = this.purgeExpiredNotices(orgId, now);
 
     const includeNotices =
       query.isNotice !== false && (!query.kind || query.kind === 'suggestion');
@@ -437,47 +440,71 @@ export class FeedbackService {
 
     const skip = (query.page - 1) * query.limit;
 
-    const [noticeCount, opinionCount] = await Promise.all([
-      includeNotices ? this.prisma.boardNotice.count({ where: noticeWhere }) : 0,
-      includeOpinions ? this.prisma.boardOpinion.count({ where: opinionWhere }) : 0,
-    ]);
+    const include = {
+      submitter: { select: { id: true, displayName: true, email: true } },
+      handler: { select: { id: true, displayName: true } },
+      _count: { select: { stickyNotes: true } },
+      ...(query.commentsLimit
+        ? {
+            stickyNotes: {
+              orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
+              take: query.commentsLimit,
+              include: { author: { select: { id: true, displayName: true, email: true } } },
+            },
+          }
+        : {}),
+    };
 
-    const total = noticeCount + opinionCount;
-    const items: MappedBoardPost[] = [];
-
-    // Notices are always ordered first (isNotice DESC, createdAt DESC), followed by opinions
-    const noticeTake = Math.max(0, Math.min(query.limit, noticeCount - skip));
-    if (includeNotices && noticeTake > 0) {
-      const noticeRows = await this.prisma.boardNotice.findMany({
+    const findNotices = () =>
+      this.prisma.boardNotice.findMany({
         where: noticeWhere,
         skip,
-        take: noticeTake,
+        take: query.limit,
         orderBy: { createdAt: 'desc' },
-        include: {
-          submitter: { select: { id: true, displayName: true, email: true } },
-          handler: { select: { id: true, displayName: true } },
-          _count: { select: { stickyNotes: true } },
-        },
+        include,
       });
-      items.push(...noticeRows.map((row) => this.mapNotice(row)));
-    }
-
-    const remaining = query.limit - items.length;
-    if (includeOpinions && remaining > 0) {
-      const opinionSkip = Math.max(0, skip - noticeCount);
-      const opinionRows = await this.prisma.boardOpinion.findMany({
+    const findOpinions = (opinionSkip: number, take: number) =>
+      this.prisma.boardOpinion.findMany({
         where: opinionWhere,
         skip: opinionSkip,
-        take: remaining,
+        take,
         orderBy: { createdAt: 'desc' },
-        include: {
-          submitter: { select: { id: true, displayName: true, email: true } },
-          handler: { select: { id: true, displayName: true } },
-          _count: { select: { stickyNotes: true } },
-        },
+        include,
       });
-      items.push(...opinionRows.map((row) => this.mapOpinion(row)));
-    }
+
+    // Notices are always ordered first (isNotice DESC, createdAt DESC), followed by opinions.
+    // On page 1 the opinion offset is known (0), so everything can be fetched at once.
+    const isFirstPage = skip === 0;
+    const [noticeCount, opinionCount, noticeRows, firstPageOpinions] = await Promise.all([
+      includeNotices ? this.prisma.boardNotice.count({ where: noticeWhere }) : 0,
+      includeOpinions ? this.prisma.boardOpinion.count({ where: opinionWhere }) : 0,
+      includeNotices ? findNotices() : [],
+      includeOpinions && isFirstPage ? findOpinions(0, query.limit) : [],
+    ]);
+
+    await purge;
+
+    const total = noticeCount + opinionCount;
+    const remaining = query.limit - noticeRows.length;
+    const opinionRows =
+      isFirstPage || !includeOpinions || remaining <= 0
+        ? firstPageOpinions.slice(0, Math.max(0, remaining))
+        : await findOpinions(Math.max(0, skip - noticeCount), remaining);
+
+    const withComments = (
+      post: MappedBoardPost,
+      row: { stickyNotes?: unknown },
+    ) => {
+      if (!query.commentsLimit) return post;
+      // The conditional include above is not reflected in the inferred row type.
+      const notes = (row.stickyNotes ?? []) as Parameters<FeedbackService['mapStickyNote']>[0][];
+      return { ...post, comments: notes.map((note) => this.mapStickyNote(note)) };
+    };
+
+    const items = [
+      ...noticeRows.map((row) => withComments(this.mapNotice(row), row)),
+      ...opinionRows.map((row) => withComments(this.mapOpinion(row), row)),
+    ];
 
     return {
       items,

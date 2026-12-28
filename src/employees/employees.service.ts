@@ -14,6 +14,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
 import { MailService } from '../common/mail/mail.service.js';
+import { runInBackground } from '../common/utils/background.util.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import {
   isDepartmentHeadRole,
@@ -355,14 +356,16 @@ export class EmployeesService {
     });
 
     if (typeof this.mailService?.sendWelcomeOnboardingEmail === 'function') {
-      await this.mailService.sendWelcomeOnboardingEmail({
-        to: result.workEmail,
-        recipientName: result.fullName,
-        username: result.user.username,
-        employeeCode: result.employeeCode,
-        departmentName: result.department.name,
-        designationTitle: result.designation.title,
-      });
+      await runInBackground('Welcome email', () =>
+        this.mailService.sendWelcomeOnboardingEmail({
+          to: result.workEmail,
+          recipientName: result.fullName,
+          username: result.user.username,
+          employeeCode: result.employeeCode,
+          departmentName: result.department.name,
+          designationTitle: result.designation.title,
+        }),
+      );
     }
 
     return result;
@@ -1028,12 +1031,14 @@ export class EmployeesService {
       statusNotificationTarget?.email &&
       typeof this.mailService?.sendAccountStatusChangedEmail === 'function'
     ) {
-      await this.mailService.sendAccountStatusChangedEmail({
-        to: statusNotificationTarget.email,
-        recipientName: statusNotificationTarget.recipientName,
-        accountStatus: statusNotificationTarget.accountStatus,
-        reason: dto.reason ?? null,
-      });
+      await runInBackground('Account status email', () =>
+        this.mailService.sendAccountStatusChangedEmail({
+          to: statusNotificationTarget.email,
+          recipientName: statusNotificationTarget.recipientName,
+          accountStatus: statusNotificationTarget.accountStatus,
+          reason: dto.reason ?? null,
+        }),
+      );
     }
 
     return this.getEmployeeById(id, caller);

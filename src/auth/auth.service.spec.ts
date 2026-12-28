@@ -36,10 +36,7 @@ describe('AuthService', () => {
         update: vi.fn(),
         updateMany: vi.fn(),
       },
-      rolePermission: {
-        findMany: vi.fn().mockResolvedValue([]),
-      },
-      otpChallenge: {
+        otpChallenge: {
         findFirst: vi.fn(),
         count: vi.fn(),
         create: vi.fn(),
@@ -223,7 +220,6 @@ describe('AuthService', () => {
       });
       mockPrisma.user.update.mockResolvedValue({});
       mockPrisma.userSession.create.mockResolvedValue({ id: 'session-unlocked' });
-      mockPrisma.rolePermission.findMany.mockResolvedValue([]);
 
       const result = await authService.login({
         username: 'admin',
@@ -256,7 +252,11 @@ describe('AuthService', () => {
         employee: null,
         userRoles: [
           {
-            role: { id: 'role-1', name: 'super_admin' },
+            role: {
+              id: 'role-1',
+              name: 'super_admin',
+              rolePermissions: [{ scope: 'org', permission: { key: 'user.read' } }],
+            },
           },
         ],
       });
@@ -264,12 +264,6 @@ describe('AuthService', () => {
       mockPrisma.userSession.create.mockResolvedValue({
         id: 'session-1',
       });
-      mockPrisma.rolePermission.findMany.mockResolvedValue([
-        {
-          scope: 'org',
-          permission: { key: 'user.read' },
-        },
-      ]);
 
       const result = await authService.login({
         username: 'admin',
@@ -313,7 +307,6 @@ describe('AuthService', () => {
       });
       mockPrisma.user.update.mockResolvedValue({});
       mockPrisma.userSession.create.mockResolvedValue({ id: 'session-dh' });
-      mockPrisma.rolePermission.findMany.mockResolvedValue([]);
 
       const result = await authService.login({
         username: 'demo_dept_head',

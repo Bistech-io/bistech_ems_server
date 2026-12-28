@@ -320,118 +320,102 @@ export class TasksService {
         },
       });
 
-      const createdAssignments: Array<{
-        id: string;
-        status: string;
-        employee: { id: string; employeeCode: string; fullName: string };
-      }> = [];
+      const assignmentRows = await tx.taskAssignment.createManyAndReturn({
+        data: assignees.map((assignee) => ({
+          organizationId: orgId,
+          taskId: task.id,
+          employeeId: assignee.employeeId,
+          status: 'todo' as const,
+        })),
+        select: {
+          id: true,
+          status: true,
+          employeeId: true,
+          employee: {
+            select: {
+              id: true,
+              employeeCode: true,
+              firstName: true,
+              lastName: true,
+            },
+          },
+        },
+      });
+      const assignmentByEmployee = new Map(assignmentRows.map((row) => [row.employeeId, row]));
 
-      for (const assignee of assignees) {
-        const assignment = await tx.taskAssignment.create({
-          data: {
-            organizationId: orgId,
+      const createdAssignments = assignees.map(({ employeeId }) => {
+        const row = assignmentByEmployee.get(employeeId)!;
+        return {
+          id: row.id,
+          status: row.status,
+          employee: {
+            id: employeeId,
+            employeeCode: row.employee.employeeCode,
+            fullName: `${row.employee.firstName} ${row.employee.lastName}`.trim(),
+          },
+        };
+      });
+
+      await tx.taskStatusEvent.createMany({
+        data: createdAssignments.map((assignment) => ({
+          organizationId: orgId,
+          assignmentId: assignment.id,
+          fromStatus: null,
+          toStatus: 'todo' as const,
+          actorUserId: caller.userId,
+        })),
+      });
+
+      // The task id is brand new, so these dedupe keys cannot exist yet and one insert is enough.
+      await NotificationsService.emitNotifications(tx, {
+        organizationId: orgId,
+        excludeUserId: caller.userId,
+        events: assignees.map((assignee) => ({
+          userId: assignee.userId,
+          type: 'task.assigned',
+          title: `New task assigned: ${task.title}`,
+          body: `Priority: ${task.priority}`,
+          payload: {
             taskId: task.id,
-            employeeId: assignee.employeeId,
-            status: 'todo',
+            assignmentId: assignmentByEmployee.get(assignee.employeeId)!.id,
+            href: `/tasks?taskId=${task.id}`,
           },
-          include: {
-            employee: {
-              select: {
-                id: true,
-                employeeCode: true,
-                firstName: true,
-                lastName: true,
-              },
-            },
-          },
-        });
+          dedupeKey: `task.assigned:${task.id}:${assignee.userId}`,
+        })),
+      });
 
-        createdAssignments.push({
-          id: assignment.id,
-          status: assignment.status ?? 'todo',
-          employee: assignment.employee
-            ? {
-                id: assignment.employee.id,
-                employeeCode: assignment.employee.employeeCode,
-                fullName: `${assignment.employee.firstName} ${assignment.employee.lastName}`.trim(),
-              }
-            : {
-                id: assignee.employeeId,
-                employeeCode: '',
-                fullName: '',
-              },
-        });
-
-        await tx.taskStatusEvent.create({
-          data: {
-            organizationId: orgId,
-            assignmentId: assignment.id,
-            fromStatus: null,
-            toStatus: 'todo',
-            actorUserId: caller.userId,
-          },
-        });
-
-        if (assignee.userId !== caller.userId) {
-          await NotificationsService.emitNotifications(tx, {
-            organizationId: orgId,
-            events: [
-              {
-                userId: assignee.userId,
-                type: 'task.assigned',
-                title: `New task assigned: ${task.title}`,
-                body: `Priority: ${task.priority}`,
-                payload: {
-                  taskId: task.id,
-                  assignmentId: assignment.id,
-                  href: `/tasks?taskId=${task.id}`,
-                },
-                dedupeKey: `task.assigned:${task.id}:${assignee.userId}`,
-                upsert: true,
-              },
-            ],
-          });
-        }
-      }
-
-      const createdSubTasks: Array<{
-        id: string;
-        taskId: string;
-        title: string;
-        description: string | null;
-        status: string;
-        completedAt: string | null;
-        createdAt: string;
-        updatedAt: string;
-      }> = [];
-
-      if (dto.subTasks && dto.subTasks.length > 0) {
-        const now = new Date();
-        for (const sub of dto.subTasks) {
-          const status = sub.status ?? 'PENDING';
-          const createdSub = await tx.subTask.create({
-            data: {
-              organizationId: orgId,
-              taskId: task.id,
-              createdBy: caller.userId,
-              title: sub.title,
-              description: sub.description ?? null,
-              status,
-              completedAt: status === 'COMPLETED' ? now : null,
-            },
-          });
-          createdSubTasks.push({
-            id: createdSub.id,
-            taskId: createdSub.taskId,
-            title: createdSub.title,
-            description: createdSub.description,
-            status: createdSub.status,
-            completedAt: createdSub.completedAt ? createdSub.completedAt.toISOString() : null,
-            createdAt: createdSub.createdAt.toISOString(),
-            updatedAt: createdSub.updatedAt.toISOString(),
-          });
-        }
-      }
+      // Sub-tasks are listed by creation time, so each row gets its own millisecond to keep
+      // the order the user entered them in.
+      const subTaskBase = Date.now();
+      const subTaskRows = dto.subTasks?.length
+        ? await tx.subTask.createManyAndReturn({
+            data: dto.subTasks.map((sub, index) => {
+              const status = sub.status ?? 'PENDING';
+              return {
+                organizationId: orgId,
+                taskId: task.id,
+                createdBy: caller.userId,
+                title: sub.title,
+                description: sub.description ?? null,
+                status,
+                completedAt: status === 'COMPLETED' ? new Date(subTaskBase) : null,
+                createdAt: new Date(subTaskBase + index),
+              };
+            }),
+          })
+        : [];
+      const createdSubTasks = subTaskRows
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .map((sub) => ({
+          id: sub.id,
+          taskId: sub.taskId,
+          title: sub.title,
+          description: sub.description,
+          status: sub.status,
+          completedAt: sub.completedAt ? sub.completedAt.toISOString() : null,
+          createdAt: sub.createdAt.toISOString(),
+          updatedAt: sub.updatedAt.toISOString(),
+        }));
 
       await tx.auditLog.create({
         data: {
@@ -508,7 +492,10 @@ export class TasksService {
     const isDeptHead =
       isDepartmentHeadRole(caller.roles) ||
       (!isSuperAdmin && hasPermission(caller, 'task.read', 'department'));
-    const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
+    // Org-wide callers are not filtered by department, so their employee context is not needed.
+    const callerCtx = isSuperAdmin
+      ? { employeeId: null, departmentId: null, headedDepartmentIds: [] as string[] }
+      : await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
 
     const where: Record<string, unknown> = {
       organizationId: orgId,
@@ -637,36 +624,37 @@ export class TasksService {
     const isDeptHead =
       isDepartmentHeadRole(caller.roles) ||
       (!isSuperAdmin && hasPermission(caller, 'task.read', 'department'));
-    const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
-
-    const task = await this.prisma.task.findUnique({
-      where: {
-        organizationId_id: { organizationId: orgId, id: taskId },
-      },
-      include: {
-        department: { select: { id: true, name: true } },
-        team: { select: { id: true, name: true } },
-        creator: { select: { id: true, displayName: true, email: true } },
-        assignments: {
-          include: {
-            employee: {
-              select: {
-                id: true,
-                employeeCode: true,
-                firstName: true,
-                lastName: true,
+    const [callerCtx, task] = await Promise.all([
+      this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId),
+      this.prisma.task.findUnique({
+        where: {
+          organizationId_id: { organizationId: orgId, id: taskId },
+        },
+        include: {
+          department: { select: { id: true, name: true } },
+          team: { select: { id: true, name: true } },
+          creator: { select: { id: true, displayName: true, email: true } },
+          assignments: {
+            include: {
+              employee: {
+                select: {
+                  id: true,
+                  employeeCode: true,
+                  firstName: true,
+                  lastName: true,
+                },
               },
             },
           },
-        },
-        subTasks: {
-          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          include: {
-            creator: { select: { id: true, displayName: true, email: true } },
+          subTasks: {
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            include: {
+              creator: { select: { id: true, displayName: true, email: true } },
+            },
           },
         },
-      },
-    });
+      }),
+    ]);
 
     if (!task) {
       throw new NotFoundException({
@@ -1454,7 +1442,10 @@ export class TasksService {
     const isDeptHead =
       isDepartmentHeadRole(caller.roles) ||
       (!isSuperAdmin && hasPermission(caller, 'task.board.department', 'department'));
-    const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
+    // Org-wide callers are not filtered by department, so their employee context is not needed.
+    const callerCtx = isSuperAdmin
+      ? { employeeId: null, departmentId: null, headedDepartmentIds: [] as string[] }
+      : await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
 
     let targetDepartmentId: string | undefined = query.departmentId;
 
@@ -1514,24 +1505,24 @@ export class TasksService {
     const isDeptHead =
       isDepartmentHeadRole(caller.roles) ||
       (!isSuperAdmin && hasPermission(caller, 'task.board.team', 'department'));
-    const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
+    const [callerCtx, membership] = await Promise.all([
+      this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId),
+      query.teamId
+        ? null
+        : this.prisma.teamMember.findFirst({
+            where: {
+              organizationId: orgId,
+              employee: { userId: caller.userId },
+              removedAt: null,
+              team: { archivedAt: null },
+            },
+            select: { teamId: true },
+          }),
+    ]);
 
-    let targetTeamId = query.teamId;
+    let targetTeamId = query.teamId ?? membership?.teamId;
     if (!targetTeamId) {
-      if (callerCtx.employeeId) {
-        const membership = await this.prisma.teamMember.findFirst({
-          where: {
-            organizationId: orgId,
-            employeeId: callerCtx.employeeId,
-            removedAt: null,
-            team: { archivedAt: null },
-          },
-          select: { teamId: true },
-        });
-        targetTeamId = membership?.teamId;
-      }
-
-      if (!targetTeamId && isSuperAdmin) {
+      if (isSuperAdmin) {
         const firstTeam = await this.prisma.team.findFirst({
           where: { organizationId: orgId, archivedAt: null },
           select: { id: true },

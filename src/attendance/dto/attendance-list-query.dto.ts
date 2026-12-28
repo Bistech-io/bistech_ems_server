@@ -17,6 +17,10 @@ export const attendanceListQuerySchema = z
     path: ['from'],
   });
 
+export const firstCheckInsQuerySchema = z.object({
+  employeeId: z.string().uuid('employeeId must be a valid UUID').optional(),
+});
+
 export type AttendanceListQueryDto = z.infer<typeof attendanceListQuerySchema>;
 
 export const attendanceSummaryQuerySchema = z

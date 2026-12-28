@@ -12,6 +12,7 @@ import * as jose from 'jose';
 import { RevokedReason } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
 import { MailService } from '../common/mail/mail.service.js';
+import { runInBackground } from '../common/utils/background.util.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { AUTH_CONSTANTS } from './auth.constants.js';
 import type { AuthenticatedUser } from './auth.guard.js';
@@ -37,6 +38,37 @@ export interface UserAuthMeData {
   roles: string[];
   permissions: Record<string, string>;
   csrfToken: string;
+}
+
+const ROLE_WITH_GRANTS_SELECT = {
+  role: {
+    select: {
+      id: true,
+      name: true,
+      rolePermissions: {
+        select: { scope: true, permission: { select: { key: true } } },
+      },
+    },
+  },
+} as const;
+
+type RoleWithGrants = {
+  role: {
+    name: string;
+    rolePermissions?: Array<{ scope: string; permission: { key: string } }>;
+  };
+};
+
+function resolveRolesAndPermissions(userRoles: RoleWithGrants[]): {
+  roles: string[];
+  permissions: Record<string, string>;
+} {
+  return {
+    roles: sortRolesByPriority(userRoles.map((ur) => ur.role.name)),
+    permissions: mergeRolePermissionGrants(
+      userRoles.flatMap((ur) => ur.role.rolePermissions ?? []),
+    ),
+  };
 }
 
 @Injectable()
@@ -83,12 +115,8 @@ export class AuthService {
         },
       },
       include: {
-        employee: true,
-        userRoles: {
-          include: {
-            role: true,
-          },
-        },
+        employee: { select: { id: true } },
+        userRoles: { select: ROLE_WITH_GRANTS_SELECT },
       },
     });
 
@@ -163,16 +191,18 @@ export class AuthService {
         });
 
         if (user.email && typeof this.mailService?.sendSecurityAlertEmail === 'function') {
-          await this.mailService.sendSecurityAlertEmail({
-            to: user.email,
-            recipientName: user.displayName,
-            subject: 'BisTech EMS Security Alert: Account Temporarily Locked',
-            heading: 'Temporary Account Lockout',
-            summary:
-              'Your BisTech EMS account has been temporarily locked for 15 minutes after 5 consecutive failed login attempts.',
-            detail:
-              'If you did not attempt to sign in, reset your password after the lockout expires or contact an administrator.',
-          });
+          await runInBackground('Security alert email', () =>
+            this.mailService.sendSecurityAlertEmail({
+              to: user.email,
+              recipientName: user.displayName,
+              subject: 'BisTech EMS Security Alert: Account Temporarily Locked',
+              heading: 'Temporary Account Lockout',
+              summary:
+                'Your BisTech EMS account has been temporarily locked for 15 minutes after 5 consecutive failed login attempts.',
+              detail:
+                'If you did not attempt to sign in, reset your password after the lockout expires or contact an administrator.',
+            }),
+          );
         }
 
         throw new UnauthorizedException({
@@ -192,17 +222,7 @@ export class AuthService {
       });
     }
 
-    // 5. Reset lockout & update lastLoginAt on success
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: {
-        failedLoginCount: 0,
-        lockedUntil: null,
-        lastLoginAt: new Date(),
-      },
-    });
-
-    // 6. Create session
+    // 5. Create session, resetting the lockout counters alongside it
     const rawRefreshToken = crypto.randomBytes(32).toString('hex');
     const refreshTokenHash = crypto.createHash('sha256').update(rawRefreshToken).digest('hex');
     const familyId = crypto.randomUUID();
@@ -212,23 +232,32 @@ export class AuthService {
       now.getTime() + AUTH_CONSTANTS.ABSOLUTE_SESSION_DAYS * 24 * 60 * 60 * 1000,
     );
 
-    const session = await this.prisma.userSession.create({
-      data: {
-        organizationId: org.id,
-        userId: user.id,
-        familyId,
-        refreshTokenHash,
-        ipAddress: ipAddress || null,
-        userAgent: userAgent || null,
-        expiresAt,
-        absoluteExpiresAt,
-      },
-    });
+    const [session] = await Promise.all([
+      this.prisma.userSession.create({
+        data: {
+          organizationId: org.id,
+          userId: user.id,
+          familyId,
+          refreshTokenHash,
+          ipAddress: ipAddress || null,
+          userAgent: userAgent || null,
+          expiresAt,
+          absoluteExpiresAt,
+        },
+      }),
+      this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          failedLoginCount: 0,
+          lockedUntil: null,
+          lastLoginAt: now,
+        },
+      }),
+    ]);
 
-    // 7. Generate CSRF token & Access Token
+    // 6. Generate CSRF token & Access Token
     const csrfToken = crypto.randomBytes(24).toString('hex');
-    const roleNames = sortRolesByPriority(user.userRoles.map((ur) => ur.role.name));
-    const roleIds = user.userRoles.map((ur) => ur.role.id);
+    const { roles: roleNames, permissions } = resolveRolesAndPermissions(user.userRoles);
 
     const accessToken = await this.signAccessToken({
       sub: user.id,
@@ -236,9 +265,6 @@ export class AuthService {
       sessionId: session.id,
       roles: roleNames,
     });
-
-    // 8. Build Permissions map
-    const permissions = await this.resolvePermissionsForRoles(roleIds);
 
     const authMeData: UserAuthMeData = {
       user: {
@@ -286,12 +312,8 @@ export class AuthService {
       include: {
         user: {
           include: {
-            employee: true,
-            userRoles: {
-              include: {
-                role: true,
-              },
-            },
+            employee: { select: { id: true } },
+            userRoles: { select: ROLE_WITH_GRANTS_SELECT },
           },
         },
       },
@@ -333,15 +355,17 @@ export class AuthService {
           session.user.email &&
           typeof this.mailService?.sendSecurityAlertEmail === 'function'
         ) {
-          await this.mailService.sendSecurityAlertEmail({
-            to: session.user.email,
-            recipientName: session.user.displayName,
-            subject: 'BisTech EMS Security Alert: Suspicious Session Activity',
-            heading: 'All Active Sessions Were Revoked',
-            summary:
-              'We detected reuse of a previously rotated session token and revoked your session family as a precaution.',
-            detail: 'Please sign in again and change your password if you do not recognize this activity.',
-          });
+          await runInBackground('Security alert email', () =>
+            this.mailService.sendSecurityAlertEmail({
+              to: session.user.email,
+              recipientName: session.user.displayName,
+              subject: 'BisTech EMS Security Alert: Suspicious Session Activity',
+              heading: 'All Active Sessions Were Revoked',
+              summary:
+                'We detected reuse of a previously rotated session token and revoked your session family as a precaution.',
+              detail: 'Please sign in again and change your password if you do not recognize this activity.',
+            }),
+          );
         }
       }
 
@@ -400,10 +424,9 @@ export class AuthService {
     });
 
     const csrfToken = crypto.randomBytes(24).toString('hex');
-    const roleNames = sortRolesByPriority(
-      session.user.userRoles.map((ur) => ur.role.name),
+    const { roles: roleNames, permissions } = resolveRolesAndPermissions(
+      session.user.userRoles,
     );
-    const roleIds = session.user.userRoles.map((ur) => ur.role.id);
 
     const accessToken = await this.signAccessToken({
       sub: session.user.id,
@@ -411,8 +434,6 @@ export class AuthService {
       sessionId: newSession.id,
       roles: roleNames,
     });
-
-    const permissions = await this.resolvePermissionsForRoles(roleIds);
 
     const authMeData: UserAuthMeData = {
       user: {
@@ -464,12 +485,8 @@ export class AuthService {
         },
       },
       include: {
-        employee: true,
-        userRoles: {
-          include: {
-            role: true,
-          },
-        },
+        employee: { select: { id: true } },
+        userRoles: { select: ROLE_WITH_GRANTS_SELECT },
       },
     });
 
@@ -480,9 +497,7 @@ export class AuthService {
       });
     }
 
-    const roleNames = sortRolesByPriority(user.userRoles.map((ur) => ur.role.name));
-    const roleIds = user.userRoles.map((ur) => ur.role.id);
-    const permissions = await this.resolvePermissionsForRoles(roleIds);
+    const { roles: roleNames, permissions } = resolveRolesAndPermissions(user.userRoles);
 
     return {
       user: {
@@ -1168,15 +1183,18 @@ export class AuthService {
       ],
     });
 
-    if (user.email && typeof this.mailService?.sendSecurityAlertEmail === 'function') {
-      await this.mailService.sendSecurityAlertEmail({
-        to: user.email,
-        recipientName: user.displayName,
-        subject: 'BisTech EMS Security Alert: Password Updated',
-        heading: 'Your Password Was Changed',
-        summary: detailMessage,
-        detail: 'Other active sessions were automatically signed out for security.',
-      });
+    const { email } = user;
+    if (email && typeof this.mailService?.sendSecurityAlertEmail === 'function') {
+      await runInBackground('Security alert email', () =>
+        this.mailService.sendSecurityAlertEmail({
+          to: email,
+          recipientName: user.displayName,
+          subject: 'BisTech EMS Security Alert: Password Updated',
+          heading: 'Your Password Was Changed',
+          summary: detailMessage,
+          detail: 'Other active sessions were automatically signed out for security.',
+        }),
+      );
     }
   }
 
@@ -1231,16 +1249,7 @@ export class AuthService {
       select: {
         id: true,
         accountStatus: true,
-        userRoles: {
-          select: {
-            role: {
-              select: {
-                id: true,
-                name: true,
-              },
-            },
-          },
-        },
+        userRoles: { select: ROLE_WITH_GRANTS_SELECT },
       },
     });
 
@@ -1251,25 +1260,6 @@ export class AuthService {
       });
     }
 
-    const roles = sortRolesByPriority(user.userRoles.map((ur) => ur.role.name));
-    const roleIds = user.userRoles.map((ur) => ur.role.id);
-    const permissions = await this.resolvePermissionsForRoles(roleIds);
-
-    return { roles, permissions };
-  }
-
-  private async resolvePermissionsForRoles(roleIds: string[]): Promise<Record<string, string>> {
-    if (roleIds.length === 0) return {};
-
-    const rolePerms = await this.prisma.rolePermission.findMany({
-      where: {
-        roleId: { in: roleIds },
-      },
-      include: {
-        permission: true,
-      },
-    });
-
-    return mergeRolePermissionGrants(rolePerms);
+    return resolveRolesAndPermissions(user.userRoles);
   }
 }

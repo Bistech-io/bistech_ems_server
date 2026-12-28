@@ -574,4 +574,42 @@ describe('AttendanceService', () => {
       }),
     );
   });
+
+  it('limits first check-in dates to the employees the caller may see', async () => {
+    const findFirstCheckInDatesInScope = vi
+      .fn()
+      .mockResolvedValue([{ employeeId: EMP_ID, workDate: new Date('2026-11-17T00:00:00Z') }]);
+    const repo = createMockRepo({
+      findFirstCheckInDatesInScope,
+      findHeadedDepartmentIds: vi.fn().mockResolvedValue({
+        ownEmployeeId: EMP_ID,
+        headedDepartmentIds: ['dept-1'],
+      }),
+    });
+    const service = new AttendanceService(repo);
+    const base = { userId: USER_ID, organizationId: ORG_ID, sessionId: 'sess-1' };
+
+    await expect(
+      service.listFirstCheckIns({ ...base, roles: ['employee'] }, { employeeId: 'other-emp' }),
+    ).resolves.toEqual([{ employeeId: EMP_ID, firstCheckInDate: '2026-11-17' }]);
+    expect(findFirstCheckInDatesInScope).toHaveBeenLastCalledWith(ORG_ID, {
+      employeeId: 'other-emp',
+      allowedDepartmentIds: undefined,
+      ownEmployeeId: EMP_ID,
+    });
+
+    await service.listFirstCheckIns({ ...base, roles: ['dept_head'] }, {});
+    expect(findFirstCheckInDatesInScope).toHaveBeenLastCalledWith(ORG_ID, {
+      employeeId: undefined,
+      allowedDepartmentIds: ['dept-1'],
+      ownEmployeeId: EMP_ID,
+    });
+
+    await service.listFirstCheckIns({ ...base, roles: ['hr_manager'] }, {});
+    expect(findFirstCheckInDatesInScope).toHaveBeenLastCalledWith(ORG_ID, {
+      employeeId: undefined,
+      allowedDepartmentIds: undefined,
+      ownEmployeeId: undefined,
+    });
+  });
 });

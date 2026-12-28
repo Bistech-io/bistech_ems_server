@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { MailService } from '../common/mail/mail.service.js';
+import { runInBackground } from '../common/utils/background.util.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
@@ -679,19 +680,22 @@ export class DepartmentsService {
       };
     });
 
+    const { notifyNewHead } = outcome;
     if (
-      outcome.notifyNewHead &&
+      notifyNewHead &&
       typeof this.mailService?.sendGovernanceUpdateEmail === 'function'
     ) {
-      await this.mailService.sendGovernanceUpdateEmail({
-        to: outcome.notifyNewHead.email,
-        recipientName: outcome.notifyNewHead.name,
-        subject: `Assigned as Department Head: ${outcome.notifyNewHead.departmentName}`,
-        heading: 'Department Leadership Assignment',
-        summary: `You have been assigned as Department Head of ${outcome.notifyNewHead.departmentName} in BisTech EMS.`,
-        ctaLabel: 'Open My Team',
-        ctaPath: '/team',
-      });
+      await runInBackground('Governance update email', () =>
+        this.mailService.sendGovernanceUpdateEmail({
+          to: notifyNewHead.email,
+          recipientName: notifyNewHead.name,
+          subject: `Assigned as Department Head: ${notifyNewHead.departmentName}`,
+          heading: 'Department Leadership Assignment',
+          summary: `You have been assigned as Department Head of ${notifyNewHead.departmentName} in BisTech EMS.`,
+          ctaLabel: 'Open My Team',
+          ctaPath: '/team',
+        }),
+      );
     }
 
     return outcome.response;

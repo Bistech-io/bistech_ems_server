@@ -382,22 +382,21 @@ export class NotificationsService {
   }
 
   async getUnreadCount(caller: AuthenticatedUser, workspaceVersion?: number) {
-    const unreadCount = await this.prisma.notification.count({
-      where: {
-        organizationId: caller.organizationId,
-        userId: caller.userId,
-        readAt: null,
-      },
-    });
-
-    if (workspaceVersion === undefined || !this.remoteWorkspaceService) {
-      return { unreadCount };
-    }
-
-    const workspace = await this.remoteWorkspaceService.getPingSnapshotIfChanged(
-      caller.organizationId,
-      workspaceVersion,
-    );
+    const [unreadCount, workspace] = await Promise.all([
+      this.prisma.notification.count({
+        where: {
+          organizationId: caller.organizationId,
+          userId: caller.userId,
+          readAt: null,
+        },
+      }),
+      workspaceVersion === undefined
+        ? null
+        : this.remoteWorkspaceService?.getPingSnapshotIfChanged(
+            caller.organizationId,
+            workspaceVersion,
+          ),
+    ]);
 
     if (!workspace) {
       return { unreadCount };

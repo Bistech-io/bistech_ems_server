@@ -631,4 +631,66 @@ describe('FeedbackService', () => {
       }),
     );
   });
+
+  it('embeds comments only when commentsLimit is requested', async () => {
+    const note = {
+      id: 'note-1',
+      noticeId: null,
+      opinionId: OPINION_ID,
+      body: 'Facilities are on it.',
+      createdAt: new Date('2026-11-25T10:00:00Z'),
+      updatedAt: new Date('2026-11-25T10:00:00Z'),
+      author: { id: USER_ADMIN_ID, displayName: 'BisTech Admin', email: 'admin@bistech.io' },
+    };
+    const findOpinions = vi
+      .fn()
+      .mockResolvedValue([makeOpinionRow({ stickyNotes: [note], _count: { stickyNotes: 1 } })]);
+    const prisma = {
+      boardNotice: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+        count: vi.fn().mockResolvedValue(0),
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      boardOpinion: { count: vi.fn().mockResolvedValue(1), findMany: findOpinions },
+    } as unknown as PrismaService;
+    const service = new FeedbackService(prisma);
+
+    const plain = await service.listFeedback(EMPLOYEE_CALLER, { page: 1, limit: 20 });
+    expect(plain.items[0]).not.toHaveProperty('comments');
+    expect(findOpinions.mock.calls[0][0].include).not.toHaveProperty('stickyNotes');
+
+    const withComments = await service.listFeedback(EMPLOYEE_CALLER, {
+      page: 1,
+      limit: 20,
+      commentsLimit: 5,
+    });
+    expect(withComments.items[0]).toMatchObject({
+      commentCount: 1,
+      comments: [{ id: 'note-1', feedbackId: OPINION_ID, body: 'Facilities are on it.' }],
+    });
+    expect(findOpinions.mock.calls[1][0].include.stickyNotes.take).toBe(5);
+  });
+
+  it('continues with opinions after the notices when paging past the first page', async () => {
+    const findOpinions = vi.fn().mockResolvedValue([makeOpinionRow()]);
+    const prisma = {
+      boardNotice: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+        count: vi.fn().mockResolvedValue(3),
+        findMany: vi.fn().mockResolvedValue([makeNoticeRow()]),
+      },
+      boardOpinion: { count: vi.fn().mockResolvedValue(4), findMany: findOpinions },
+    } as unknown as PrismaService;
+
+    const res = await new FeedbackService(prisma).listFeedback(EMPLOYEE_CALLER, {
+      page: 2,
+      limit: 2,
+    });
+
+    // Page 2 holds notice #3 and opinion #1.
+    expect(res.items.map((item) => item.isNotice)).toEqual([true, false]);
+    expect(findOpinions).toHaveBeenCalledTimes(1);
+    expect(findOpinions.mock.calls[0][0]).toMatchObject({ skip: 0, take: 1 });
+    expect(res.meta.total).toBe(7);
+  });
 });

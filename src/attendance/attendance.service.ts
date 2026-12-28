@@ -327,6 +327,48 @@ export class AttendanceService {
     };
   }
 
+  /** Date of the caller's first ever check-in, or null when they have never checked in. */
+  async getMyFirstCheckIn(
+    organizationId: string,
+    userId: string,
+  ): Promise<{ firstCheckInDate: string | null }> {
+    const date = await this.attendanceRepo.findFirstCheckInDateByUserId(organizationId, userId);
+    return { firstCheckInDate: date ? toIsoDateString(date) : null };
+  }
+
+  /** First ever check-in date per employee, limited to the employees the caller may see. */
+  async listFirstCheckIns(
+    caller: AuthenticatedUser,
+    query: { employeeId?: string },
+  ): Promise<{ employeeId: string; firstCheckInDate: string }[]> {
+    const scope = await this.resolveAttendanceScope(caller);
+    const rows = await this.attendanceRepo.findFirstCheckInDatesInScope(
+      caller.organizationId,
+      {
+        employeeId: query.employeeId,
+        allowedDepartmentIds: scope.allowedDepartmentIds,
+        ownEmployeeId: scope.ownEmployeeId,
+      },
+    );
+    return rows.map((row) => ({
+      employeeId: row.employeeId,
+      firstCheckInDate: toIsoDateString(row.workDate),
+    }));
+  }
+
+  private async findEmployeesInScope(
+    caller: AuthenticatedUser,
+    query: { employeeId?: string; departmentId?: string },
+  ) {
+    const scope = await this.resolveAttendanceScope(caller);
+    return this.attendanceRepo.findScopedEmployeesForAttendance(caller.organizationId, {
+      employeeId: query.employeeId,
+      departmentId: query.departmentId,
+      allowedDepartmentIds: scope.allowedDepartmentIds,
+      ownEmployeeId: scope.ownEmployeeId,
+    });
+  }
+
   private async resolveAttendanceScope(caller: AuthenticatedUser): Promise<{
     isOrgScope: boolean;
     allowedDepartmentIds?: string[];
@@ -368,7 +410,10 @@ export class AttendanceService {
     items: HrAttendanceListItemDto[];
     meta: { page: number; limit: number; total: number; totalPages: number };
   }> {
-    const org = await this.attendanceRepo.findOrganizationConfig(caller.organizationId);
+    const [org, employees] = await Promise.all([
+      this.attendanceRepo.findOrganizationConfig(caller.organizationId),
+      this.findEmployeesInScope(caller, query),
+    ]);
     if (!org) {
       throw new NotFoundException({
         code: 'NOT_FOUND',
@@ -380,17 +425,6 @@ export class AttendanceService {
     const { dateStr: todayDateStr } = getOrgZonedParts(now, org.timezone);
     const from = query.from ?? todayDateStr;
     const to = query.to ?? todayDateStr;
-
-    const scope = await this.resolveAttendanceScope(caller);
-    const employees = await this.attendanceRepo.findScopedEmployeesForAttendance(
-      caller.organizationId,
-      {
-        employeeId: query.employeeId,
-        departmentId: query.departmentId,
-        allowedDepartmentIds: scope.allowedDepartmentIds,
-        ownEmployeeId: scope.ownEmployeeId,
-      },
-    );
 
     if (employees.length === 0) {
       return {
@@ -489,7 +523,10 @@ export class AttendanceService {
     query: AttendanceSummaryQueryDto,
     now: Date = new Date(),
   ): Promise<AttendanceSummaryResponseDto> {
-    const org = await this.attendanceRepo.findOrganizationConfig(caller.organizationId);
+    const [org, employees] = await Promise.all([
+      this.attendanceRepo.findOrganizationConfig(caller.organizationId),
+      this.findEmployeesInScope(caller, query),
+    ]);
     if (!org) {
       throw new NotFoundException({
         code: 'NOT_FOUND',
@@ -501,17 +538,6 @@ export class AttendanceService {
     const { dateStr: todayDateStr } = getOrgZonedParts(now, org.timezone);
     const from = query.from ?? getMonthStartIso(todayDateStr);
     const to = query.to ?? todayDateStr;
-
-    const scope = await this.resolveAttendanceScope(caller);
-    const employees = await this.attendanceRepo.findScopedEmployeesForAttendance(
-      caller.organizationId,
-      {
-        employeeId: query.employeeId,
-        departmentId: query.departmentId,
-        allowedDepartmentIds: scope.allowedDepartmentIds,
-        ownEmployeeId: scope.ownEmployeeId,
-      },
-    );
 
     const employeeIds = employees.map((e) => e.id);
     const [holidays, storedRows, firstCheckInByEmployee] = await Promise.all([
