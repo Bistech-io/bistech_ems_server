@@ -66,6 +66,8 @@ export const listFeedbackQuerySchema = z.object({
   kind: feedbackKindSchema.optional(),
   category: feedbackCategorySchema.optional(),
   status: feedbackStatusSchema.optional(),
+  /** When set, each post includes its first N comments, saving one request per post. */
+  commentsLimit: z.coerce.number().int().min(1).max(50).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });
