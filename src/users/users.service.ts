@@ -11,8 +11,10 @@ import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import {
   DEPT_HEAD_ROLE_NAMES,
+  GUEST_ROLE_NAME,
   isDepartmentHeadRole,
   isDepartmentHeadRoleName,
+  isGuestRole,
 } from '../auth/role.utils.js';
 import { MailService } from '../common/mail/mail.service.js';
 import { runInBackground } from '../common/utils/background.util.js';
@@ -22,7 +24,7 @@ import type { ListUsersQueryDto } from './dto/list-users-query.dto.js';
 import type { CreateRoleDto, UpdateRoleDto } from './dto/role.dto.js';
 import type { UpdateUserRolesDto } from './dto/update-user-roles.dto.js';
 
-const RESERVED_ROLE_NAMES = new Set(['department_head', 'all', 'system']);
+const RESERVED_ROLE_NAMES = new Set(['department_head', 'all', 'system', GUEST_ROLE_NAME]);
 
 @Injectable()
 export class UsersService {
@@ -87,6 +89,9 @@ export class UsersService {
           },
         },
       };
+    } else {
+      // Guests are listed only on request (role=guest). Deleted guests hold no role at all.
+      where.userRoles = { some: { role: { name: { not: GUEST_ROLE_NAME } } } };
     }
 
     if (query.search) {
@@ -592,6 +597,13 @@ export class UsersService {
     const orgId = caller.organizationId;
     const requestedRoleNames = Array.from(new Set(dto.roles));
 
+    if (isGuestRole(requestedRoleNames)) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'The guest role cannot be assigned. Create a guest account instead',
+      });
+    }
+
     const result = await this.prisma.$transaction(async (tx) => {
       const targetUser = await tx.user.findUnique({
         where: {
@@ -621,6 +633,13 @@ export class UsersService {
       }
 
       const previousRoles = targetUser.userRoles.map((ur) => ur.role.name);
+      if (isGuestRole(previousRoles)) {
+        throw new ForbiddenException({
+          code: 'FORBIDDEN',
+          message: 'Guest accounts cannot be given other roles',
+        });
+      }
+
       const hadSuperAdmin = previousRoles.includes('super_admin');
       const willKeepSuperAdmin = requestedRoleNames.includes('super_admin');
 

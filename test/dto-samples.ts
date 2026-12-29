@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import { createGuestAccountSchema } from '../src/users/dto/guest-account.dto.js';
 import {
   attendanceListQuerySchema,
   attendanceSummaryQuerySchema,
@@ -927,6 +928,29 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
     shouldFail: [
       { label: 'rejects empty object {} when neither description nor permissions is set', payload: {} },
       { label: 'rejects empty permissions array', patch: { permissions: [] }, expectedField: 'permissions' },
+    ],
+  },
+  {
+    name: 'Users / createGuestAccountSchema',
+    schema: createGuestAccountSchema,
+    baseValid: {
+      displayName: 'Client Demo',
+      username: 'client.demo',
+      email: 'client@example.com',
+      password: 'long-enough-1',
+    },
+    shouldPass: [
+      {
+        label: 'normalizes username and email',
+        patch: { username: ' Client.Demo ', email: ' Client@Example.com ' },
+        expectedParsed: { username: 'client.demo', email: 'client@example.com' },
+      },
+    ],
+    shouldFail: [
+      { label: 'rejects a short password', patch: { password: 'short' }, expectedField: 'password' },
+      { label: 'rejects spaces in username', patch: { username: 'client demo' }, expectedField: 'username' },
+      { label: 'rejects an invalid email', patch: { email: 'client' }, expectedField: 'email' },
+      { label: 'rejects attempts to set roles', patch: { roles: ['super_admin'] } },
     ],
   },
   {

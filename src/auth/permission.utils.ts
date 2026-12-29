@@ -47,6 +47,30 @@ const ALL_ORG_PERMISSIONS: Record<string, ScopeLevel> = {
 };
 
 /**
+ * What a guest may see: everything a Super Admin can read. The last three keys also allow writes,
+ * but the review queue, task comments and office IP settings cannot be read without them.
+ * AuthGuard rejects every write request from a guest.
+ */
+export const GUEST_PERMISSIONS: Record<string, ScopeLevel> = {
+  'user.read': 'org',
+  'audit.read': 'org',
+  'employee.read': 'org',
+  'employee.read.sensitive': 'org',
+  'employee.history.read': 'org',
+  'org.structure.read': 'org',
+  'attendance.read': 'org',
+  'task.read': 'org',
+  'task.board.team': 'org',
+  'task.board.department': 'org',
+  'team.read': 'org',
+  'dashboard.read': 'org',
+  'feedback.read': 'org',
+  'task.review': 'org',
+  'task.comment': 'org',
+  'org.settings.manage': 'org',
+};
+
+/**
  * Fallback permission matrix used ONLY when a unit-test caller fixture omits
  * `caller.permissions`. Live HTTP requests populate `caller.permissions` from
  * `role_permissions` in AuthGuard.

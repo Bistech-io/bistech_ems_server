@@ -1,12 +1,16 @@
 import {
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService } from './auth.service.js';
 import { AUTH_CONSTANTS } from './auth.constants.js';
+import { isGuestRole } from './role.utils.js';
+
+const READ_ONLY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export interface AuthenticatedUser {
   userId: string;
@@ -59,6 +63,13 @@ export class AuthGuard implements CanActivate {
       roles: liveContext ? liveContext.roles : payload.roles,
       permissions: liveContext ? liveContext.permissions : undefined,
     };
+
+    if (isGuestRole(request.user.roles) && !READ_ONLY_METHODS.has(request.method)) {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'Guest accounts are view-only and cannot make changes',
+      });
+    }
 
     return true;
   }
