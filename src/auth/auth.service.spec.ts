@@ -3,6 +3,7 @@ import {
   UnauthorizedException,
   UnprocessableEntityException,
   BadRequestException,
+  ForbiddenException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
@@ -707,6 +708,18 @@ describe('AuthService', () => {
           revokedReason: 'user_revoke',
         }),
       });
+    });
+
+    it('refuses a signed-in guest changing the password', async () => {
+      await expect(
+        authService.resetPassword({ newPassword: 'BrandNewPassword123!' }, undefined, {
+          userId: 'guest-1',
+          organizationId: 'org-1',
+          sessionId: 'sess-1',
+          roles: ['guest'],
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
     });
 
     it('resets password for authenticated user (first-login/logged-in session)', async () => {

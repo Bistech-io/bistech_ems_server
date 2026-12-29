@@ -3,6 +3,7 @@ import {
   Optional,
   UnauthorizedException,
   BadRequestException,
+  ForbiddenException,
   UnprocessableEntityException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -17,7 +18,7 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { AUTH_CONSTANTS } from './auth.constants.js';
 import type { AuthenticatedUser } from './auth.guard.js';
 import { mergeRolePermissionGrants } from './permission.utils.js';
-import { sortRolesByPriority } from './role.utils.js';
+import { isGuestRole, sortRolesByPriority } from './role.utils.js';
 import { LoginDto } from './dto/login.dto.js';
 import {
   ForgotPasswordDto,
@@ -967,6 +968,14 @@ export class AuthService {
 
     // Flow 2: Authenticated user (first-login setup or logged-in password update)
     if (callerUser) {
+      // This route is public, so AuthGuard's guest check does not cover it.
+      if (isGuestRole(callerUser.roles)) {
+        throw new ForbiddenException({
+          code: 'FORBIDDEN',
+          message: 'Guest accounts are view-only and cannot make changes',
+        });
+      }
+
       this.validatePasswordStrength(dto.newPassword);
 
       const user = await this.prisma.user.findFirst({

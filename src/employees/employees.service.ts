@@ -17,6 +17,7 @@ import { MailService } from '../common/mail/mail.service.js';
 import { runInBackground } from '../common/utils/background.util.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import {
+  GUEST_ROLE_NAME,
   isDepartmentHeadRole,
   isDepartmentHeadRoleName,
 } from '../auth/role.utils.js';
@@ -56,6 +57,13 @@ export class EmployeesService {
       throw new ForbiddenException({
         code: 'FORBIDDEN',
         message: 'Only role administrators can assign extra roles during onboarding',
+      });
+    }
+
+    if (assignedRoles.includes(GUEST_ROLE_NAME)) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'The guest role cannot be assigned to an employee',
       });
     }
 
