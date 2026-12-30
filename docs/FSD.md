@@ -1,12 +1,12 @@
 # FSD: Functional Specification Document, BisTech EMS
 
-Version: 1.0 | Date: 2026-11-17
+Version: 1.1 | Date: 2026-12-30
 Authoritative behaviour spec for agents: roles, permissions, workflows, state machines, API, validation, data vocabularies, tests.
 Rule: every handler declares `@RequirePermission()` or `@Public()`; every business rule below is enforced on the server.
 
 ---
 
-## 1. Permission matrix (32 permissions, 4 roles)
+## 1. Permission matrix (34 permissions, 4 roles)
 
 Effective access, Employee role included. Scopes: Own, Team, Dept, Managed, Org. `-` = no access. The seed stores only each role's own grants; Employee carries every "own" permission and roles are additive (union of scopes).
 
@@ -34,6 +34,8 @@ Effective access, Employee role included. Scopes: Own, Team, Dept, Managed, Org.
 | task.read | Org | Own | Managed | Own |
 | task.board.team | Org | Team | Managed | Team |
 | task.board.department | Org | Dept | Managed | Dept |
+| task.board.org | Org | Org | Org | Org |
+| project.create | Org | Dept | Managed | Dept |
 | task.work | Own | Own | Own | Own |
 | task.comment | Org | Own | Managed | Own |
 | task.review | Org | - | Managed | - |
@@ -57,12 +59,13 @@ Implicit for any authenticated user: own notifications, own profile (`/me/profil
 | org | Everything in the caller's organization |
 
 - Out-of-scope record: **404 NOT_FOUND**, never 403.
-- Board-only task view: title, status, assignee names, due date. Comments and submission text hidden.
+- Board-only task view: title, status, assignee names, due date, project, phase, department, % done and dependency links. Description, checklist, comments and submission text hidden. With `task.board.org` it covers the whole organization; opening the full ticket outside scope still returns 404.
+- Project scope: a **whole project** is in scope for Super Admin, the head of its owning department and the person who created it. They can change all its tickets, also those done by another department. Everyone else can change only the project's tickets that are in their own scope.
 - Organization id comes from the session only.
 
 ### Rules no role can override
-- Reviewer cannot review own submission (`CHECK reviewed_by <> submitted_by`). A task assigned to a Dept Head is reviewed by Super Admin.
-- Dept Head assigns tasks and builds teams only in departments they head.
+- Reviewer cannot review own submission through the review endpoint (`CHECK reviewed_by <> submitted_by`). Review is optional: anyone with the ticket in scope may set it to `done` directly (2.8), and the log shows who did.
+- Dept Head builds teams only in departments they head. Nobody changes or assigns a ticket outside their scope, through any route.
 - Only Super Admin assigns roles (`role.manage`) or sets a department head; nobody changes own roles; every role change audited.
 - HR cannot create, change or deactivate users holding HR Manager, Dept Head or Super Admin roles.
 - Nobody changes own department, designation or employment status.
@@ -115,24 +118,32 @@ Guards: unique active team name per department; unique active membership per tea
 - `self`: any user; assignee is creator; review off by default.
 - `individual`: Dept Head (managed) or Super Admin picks one active employee.
 - `team`: Dept Head or Super Admin picks a team; fans out to every current member.
+- `unassigned`: a project ticket with nobody on it yet; no assignment row.
+Inside a project, anyone who has part of it in scope can add a ticket and pick its people (2.11). The ticket then takes the department of the project unless another is chosen.
 One transaction: task, one `task_assignments` row per assignee (status `todo`), first status event each, notifications, audit. Empty team: 422 `TEAM_EMPTY`; inactive assignee: 422 `ASSIGNEE_INACTIVE`. `requires_review` defaults true for individual/team, false for self; creator may change at creation. Task's department = team's or assignee's department at creation.
 Guards: idempotency key; unique (task_id, employee_id).
 
-### 2.8 Task state machine (per assignment)
-Every change appends a `task_status_events` row.
+### 2.8 Task status
+Every change appends a `task_status_events` row with the actor.
+
+**Free moves.** Anyone with the ticket in scope (assignee, creator, project creator, Dept Head of its department or of the project's owning department, Super Admin) can set `todo`, `in_progress`, `in_review`, `changes_requested` or `done` from any other of these, forward or back, with `PATCH /tasks/{id}/status`. `cancelled` is final.
+- `tasks.workflow_status` is the status shown on the board. A move sets it and every non-cancelled assignment in one transaction. It also holds the status of a ticket with no assignee.
+- Moving out of `done` clears `completed_at`.
+- A ticket that still waits for others can be moved. The response lists them in `waitingFor` and the UI shows a warning.
+- Moving to `done` or `changes_requested` closes a pending submission with that result. `reviewed_by` is the actor, or empty when the actor submitted it.
+- When one assignment changes on its own (submission, review), `workflow_status` becomes `done` if all are done, `todo` if all are to do, and otherwise the least advanced open status, counting `todo` as `in_progress`.
+
+**Submission and review stay available as an optional step:**
 
 | From | To | Who | Trigger |
 |---|---|---|---|
-| todo | in_progress | Assignee | `PATCH /task-assignments/{id}/status` |
-| in_progress | todo | Assignee | same |
 | todo, in_progress, changes_requested | in_review | Assignee | `POST /task-assignments/{id}/submissions` when `requires_review` |
 | todo, in_progress, changes_requested | done | Assignee | same submission when review not required |
 | in_review | done | Reviewer | `PATCH /task-submissions/{id}/review` approved |
 | in_review | changes_requested | Reviewer | same, with required note |
-| changes_requested | in_progress | Assignee | status endpoint (rework) |
 | todo, in_progress, in_review, changes_requested | cancelled | Creator, Dept Head, Super Admin | `POST /tasks/{id}/cancel` or assignee deactivation |
 
-Illegal moves: 409 `INVALID_TASK_TRANSITION`.
+Changing a cancelled task, or submitting from `in_review` or `done`: 409 `INVALID_TASK_TRANSITION`.
 
 Submission and review:
 1. Assignee submits note + up to 5 https links; server creates `task_submissions` version n+1 with `review_status = pending`, assignment to `in_review`. Earlier versions stay.
@@ -153,6 +164,32 @@ Guards: idempotency key; conditional status updates.
 2. One transaction: status `inactive` + `exit_date`, history row, end team memberships, cancel open assignments (creators notified), disable user and revoke sessions if date is today or earlier (scheduled job for future dates), audit.
 3. Nothing hard-deleted.
 4. `POST /employees/{id}/reactivate` restores status and user; user must reset password via OTP flow.
+
+### 2.11 Projects, phases and dependencies
+1. A project belongs to one owning department and has 1 to 12 ordered phases. A ticket belongs to one phase of its project. Its department is the project's unless another department does the work.
+2. `key` (such as `SHOP`) is unique in the organization and never reused. Ticket `ref` is the key, a dash and an id, unique in the organization. Tasks made before projects existed have no project and stay valid.
+3. A dependency joins a ticket that must finish first (blocker) to one that waits, also across projects. Loops, self-links and duplicates are refused. Links are checked under a per-organization lock. Adding or removing one needs the waiting ticket in scope.
+4. % done: `done` 100, `todo` 0, otherwise finished checklist items / all items, at most 90. Without a checklist: `in_progress` 45, `changes_requested` 60, `in_review` 80. Checklist items are `sub_tasks`.
+5. Assigning: people can be added to or removed from any ticket in the caller's scope. A ticket can have several people or none. Removing a person sets their assignment to `cancelled` and keeps their past work. The added person is notified.
+6. Card positions are shared by everyone and saved only for cards moved by hand. Moving a card never changes its phase or status.
+
+### 2.12 Project JSON
+One file is one project (format 1.0): `project` (key, name, department, phases) and `tickets` (ref, title, phase required; description, department, status, assignees, priority, dueDate, requiresReview, dependsOn, checklist optional). People are named by employee code and departments by name, never by id. At most 500 tickets.
+- **New project** (`project.create`): the caller picks a department, gets the instructions and format for an agent, pastes the answer and confirms. The key must be new. Missing `status` means `todo`.
+- **Replace**: the caller exports the project's tickets that are in their scope, and submits the changed file. A preview lists new, changed and deleted tickets. After confirming, the file is the full truth for those tickets: same `ref` updates, new `ref` creates, missing `ref` is deleted with its comments and submissions. Links from other tickets to a deleted one are removed. A missing `status` or checklist `done` keeps the current value.
+- Only people with the whole project in scope can change its name or phases. A ticket outside scope in the file is an error.
+- The export carries `project.revision`. If the project changed since, the save returns 409 `PROJECT_CHANGED` unless the caller confirms with `force`.
+- Everything is checked before anything is saved. All problems are returned by ticket, and one problem stops the whole file. The save is one transaction.
+- Each added person gets one summary notification per file.
+
+### 2.13 Handover and project history
+1. When every ticket is `done` or cancelled, the person who closed the last one is asked to hand over the project. If they do not have the whole project in scope, the owning Dept Head is notified instead.
+2. Handover records to whom, an optional note, by whom and when. Open tickets left: 409 `PROJECT_NOT_FINISHED`. Reopening or adding a ticket cancels the handover.
+3. A handed-over project can be deleted from the working tables. One transaction: lock the project, check again that it is finished, write one `project_history` row, read it back and compare the ticket count, delete the working rows, audit. Any failure keeps everything.
+4. The record holds the project, phases, handover, and per ticket the title, description, people, dates, links, checklist, submissions with review notes, comments and status moves. It is read-only and cannot be put back on the board.
+5. Everyone with `task.board.org` can read history in the board view. Descriptions, comments and submissions are shown only to people who had that ticket in scope.
+6. A link from a waiting ticket to a deleted project counts as finished and is removed.
+Guards: whole project in scope for handover and delete; both audited.
 
 ## 3. API conventions
 
@@ -176,7 +213,7 @@ Error: `{ "success": false, "error": { "code", "message", "details": [{ "field",
 | 401 | UNAUTHENTICATED, TOKEN_EXPIRED, INVALID_CREDENTIALS | missing/expired/invalid credentials (login message identical for unknown user and wrong password) |
 | 403 | FORBIDDEN, ACCOUNT_LOCKED, ACCOUNT_DISABLED, CSRF_FAILED, SELF_MODIFICATION_NOT_ALLOWED, OUTSIDE_OFFICE_NETWORK | not allowed (including outside-office attendance check-in/check-out) |
 | 404 | NOT_FOUND | missing or out of scope |
-| 409 | CONFLICT, DUPLICATE_RESOURCE, ALREADY_CHECKED_IN, NOT_CHECKED_IN, ALREADY_CHECKED_OUT, INVALID_TASK_TRANSITION, ALREADY_REVIEWED, DEPARTMENT_HEAD_REQUIRED, LAST_SUPER_ADMIN | state conflicts |
+| 409 | CONFLICT, DUPLICATE_RESOURCE, ALREADY_CHECKED_IN, NOT_CHECKED_IN, ALREADY_CHECKED_OUT, INVALID_TASK_TRANSITION, DEPENDENCY_LOOP, PROJECT_CHANGED, PROJECT_NOT_FINISHED, ALREADY_REVIEWED, DEPARTMENT_HEAD_REQUIRED, LAST_SUPER_ADMIN | state conflicts |
 | 422 | VALIDATION_ERROR, OTP_INVALID, SELF_REVIEW_NOT_ALLOWED, TEAM_EMPTY, ASSIGNEE_INACTIVE, IDEMPOTENCY_KEY_REUSED | invalid content/rule |
 | 429 | RATE_LIMITED | with Retry-After |
 | 500/503 | INTERNAL_ERROR, SERVICE_UNAVAILABLE | no internals in body |
@@ -316,15 +353,36 @@ No `DELETE /employees/{id}`.
 | GET | /tasks/me | task.work | own assignments with review status |
 | GET | /tasks/board/team | task.board.team | teamId; reduced cards |
 | GET | /tasks/board/department | task.board.department | reduced cards; Dept Head/Super Admin may pass departmentId |
+| GET | /tasks/graph | task.board.org | projects, phases, board-only tickets, links, positions; filter departmentId, projectId |
+| GET | /tasks/kanban | task.read | tickets in scope by status |
+| PUT | /tasks/graph/positions | ticket in scope | save or clear moved cards |
+| PATCH | /tasks/{id}/status | ticket in scope | any status except cancelled; returns waitingFor |
+| POST | /tasks/{id}/assign | ticket in scope | add one person |
+| DELETE | /tasks/{id}/assignees/{employeeId} | ticket in scope | remove one person |
+| POST | /tasks/{id}/dependencies | waiting ticket in scope | blockerId; DEPENDENCY_LOOP |
+| DELETE | /tasks/{id}/dependencies/{blockerId} | waiting ticket in scope | |
 | GET | /tasks/{id} | task.read | with progress |
 | PATCH | /tasks/{id} | task.manage or creator | requiresReview only before any submission |
 | POST | /tasks/{id}/cancel | task.manage or creator | reason required |
 | GET, POST | /tasks/{id}/comments | task.comment or task.work | cursor; hidden from board-only |
 | GET | /task-assignments/{id} | task.work or task.read | |
-| PATCH | /task-assignments/{id}/status | task.work | in_progress or todo only |
+| PATCH | /task-assignments/{id}/status | task.work | one person's part; same free moves as 2.8 |
 | POST | /task-assignments/{id}/submissions | task.work | Idempotency-Key |
 | GET | /task-submissions | task.review | review queue |
 | PATCH | /task-submissions/{id}/review | task.review | decision, note |
+
+### Projects
+| Method | Endpoint | Perm | Notes |
+|---|---|---|---|
+| GET | /projects | task.board.org | with phases and progress |
+| PATCH | /projects/{id} | whole project | name, phases; a phase with tickets cannot be removed |
+| GET | /projects/import-template | project.create | departmentId; agent instructions and format |
+| POST | /projects/import | project.create | new project from JSON; `dryRun` checks only; Idempotency-Key |
+| GET | /projects/{id}/export | any ticket in scope | tickets in scope as JSON |
+| PUT | /projects/{id}/tickets | any ticket in scope | replace; `dryRun` returns the preview; `force` |
+| POST | /projects/{id}/handover | whole project | handedOverTo, note |
+| DELETE | /projects/{id} | whole project | only after handover; writes history |
+| GET | /projects/history, /projects/history/{id} | task.board.org | reduced outside scope |
 
 ### Notifications, feedback, dashboards, platform
 | Method | Endpoint | Perm |
@@ -363,6 +421,8 @@ Unknown body fields rejected (422 `VALIDATION_ERROR` with per-field details).
 | POST /attendance/corrections | workDate not future, not older than 31 days (configurable); checkInAt ISO instant on workDate, required unless status absent; status present/late/absent; reason 10 to 500 |
 | POST /teams | name 2 to 80; departmentId headed by caller (Super Admin any); memberIds unique active employees of that department, max 50 |
 | POST /tasks | title 1 to 150; description max 4000; priority in vocabulary; dueDate not past, not > 2 years ahead; assigneeId only for individual, teamId only for team, neither for self; requiresReview boolean |
+| POST /projects/import, PUT /projects/{id}/tickets | key `^[A-Z][A-Z0-9]{1,9}$`; 1 to 12 different phases, each 1 to 60; 1 to 500 tickets; ref starts with key and a dash, max 40; title 1 to 150; checklist up to 50 items, title 1 to 200; no loops; body limit raised for these routes only |
+| POST handover | handedOverTo 1 to 120; note max 500 |
 | POST submissions | note 1 to 2000; links up to 5 https URLs, each max 500 chars |
 | PATCH review | decision approved/changes_requested; note required for changes_requested, max 500 |
 | POST comments | body 1 to 2000 |
@@ -388,6 +448,7 @@ Counts filtered by caller scope; "today" uses org timezone; one shared implement
 | Due soon | open assignments due within 3 days |
 | Pending reviews | submissions `pending` in caller's review scope, excluding own |
 | Completion rate | done / (done + open) for tasks created in the period |
+| Finished projects | done counts and completion rate include tickets in `project_history`, so totals do not drop when a project is deleted |
 | Open feedback | status open or in_review |
 
 ## 7. Data vocabularies (used identically in DB checks, API enums, UI)
@@ -401,7 +462,8 @@ Counts filtered by caller scope; "today" uses org timezone; one shared implement
 | attendance_records.source | web, hr_correction |
 | tasks.status | active, cancelled |
 | tasks.priority | low, medium, high, urgent |
-| tasks.assignment_type | self, individual, team |
+| tasks.assignment_type | self, individual, team, unassigned |
+| tasks.workflow_status | same values as task_assignments.status |
 | task_assignments.status | todo, in_progress, in_review, changes_requested, done, cancelled |
 | task_submissions.review_status | pending, approved, changes_requested |
 | feedback_items.kind | issue, suggestion |
@@ -435,10 +497,16 @@ Counts filtered by caller scope; "today" uses org timezone; one shared implement
 | teams | id, organization_id, department_id, name, description, created_by, archived_at | unique (department_id, lower(name)) where not archived |
 | team_members | id, organization_id, team_id, employee_id, added_by, added_at, removed_at | partial unique (team_id, employee_id) WHERE removed_at IS NULL; trigger: employee dept = team dept |
 | tasks | id, organization_id, title, description, priority, due_date, assignment_type, team_id, department_id, requires_review, status, created_by, cancelled_at | CHECK ((assignment_type='team') = (team_id IS NOT NULL)); title 1 to 150 |
+| tasks (board columns) | project_id, phase_id, ref, workflow_status | first three nullable; unique (organization_id, ref); phase belongs to the same project |
+| projects | id, organization_id, department_id, key, name, description, revision, created_by, handed_over_to, handover_note, handed_over_by, handed_over_at | unique (organization_id, key) |
+| project_phases | id, organization_id, project_id, name, position | unique (project_id, name) |
+| task_dependencies | organization_id, blocker_task_id, blocked_task_id, created_by, created_at | unique pair; CHECK blocker <> blocked; deleted with either task |
+| task_board_positions | organization_id, task_id, dx, dy, updated_by | one per task; deleted with the task |
+| project_history | id, organization_id, key, name, department_id, handed_over_to, handed_over_at, closed_by, closed_at, ticket_count, done_count, data JSONB | unique (organization_id, key); append-only |
 | task_assignments | id, organization_id, task_id, employee_id, status, started_at, submitted_at, completed_at | unique (task_id, employee_id) |
 | task_submissions | id, organization_id, assignment_id, version, note, links JSONB, submitted_by, submitted_at, review_status, reviewed_by, reviewed_at, review_note | unique (assignment_id, version); one pending per assignment; CHECK reviewed_by <> submitted_by; links <= 5 URLs |
 | task_comments | id, organization_id, task_id, author_user_id, body, created_at | body 1 to 2000; immutable |
-| task_status_events | id, organization_id, assignment_id, from_status, to_status, actor_user_id, created_at | append-only (trigger) |
+| task_status_events | id, organization_id, task_id, assignment_id, from_status, to_status, actor_user_id, created_at | append-only (trigger), deleted only together with its ticket; assignment_id empty for a ticket with no assignee |
 | feedback_items | id, organization_id, submitted_by, is_notice, kind, category, subject, body, status, resolution_note, handled_by, handled_at | subject 5 to 150; body 10 to 4000; `is_notice` default false |
 | feedback_comments | id, organization_id, feedback_id, author_user_id, body, created_at, updated_at | FK to `feedback_items (organization_id, id)` ON DELETE CASCADE; body 1 to 2000 |
 | notifications | id, organization_id, user_id, type, title, body, payload, dedupe_key, read_at | unique (user_id, dedupe_key) |
@@ -463,11 +531,15 @@ ILIKE `'%x%'` is not served; add pg_trgm only if slow.
 | Task creation | task, assignments, events, notifications, audit | idempotency; unique assignment; lock team row |
 | Submission | next version, assignment in_review | lock assignment; partial unique pending |
 | Review | submission, assignment, event, audit | `UPDATE ... WHERE review_status='pending'` |
+| Ticket status | workflow_status, assignments, pending submission, events, project revision | lock task row |
+| Dependency | link, project revision | per-organization advisory lock; loop check inside |
+| Project import / replace | project, phases, tickets, assignments, checklists, links, notifications, audit | per-organization advisory lock; revision check; idempotency |
+| Project delete | history row, all working rows, audit | lock project row; count check before delete |
 | OTP verify | attempts, compare, consume, issue reset token | conditional update |
 | Deactivation | status, history, memberships, assignments, user, sessions | one transaction; job for future date |
 
 ## 11. Notification events (in-app)
-task assigned, submitted, reviewed, commented, cancelled; team member added; feedback submitted (to Super Admins) and handled (to submitter). Unique `(user_id, dedupe_key)` prevents duplicates.
+task assigned, submitted, reviewed, commented, cancelled, status changed by someone else; project ready to hand over; tickets assigned by a project file (one summary); team member added; feedback submitted (to Super Admins) and handled (to submitter). Unique `(user_id, dedupe_key)` prevents duplicates.
 
 ## 12. Required test cases (IDs referenced by SAD.md and FTL.md)
 
@@ -490,7 +562,7 @@ task assigned, submitted, reviewed, commented, cancelled; team member added; fee
 | T-15 | Permission matrix: each permission x role | Authorization |
 | T-16 | Employee requesting another's profile/attendance/assignment/comments gets 404; no list leakage | Authorization |
 | T-17 | Dept Head cross-department gets 404; board-only viewers cannot open comments/submissions | Authorization |
-| T-18 | Self-review gives 422; DB check rejects direct write | API, DB |
+| T-18 | Self-review through the review endpoint gives 422; DB check rejects direct write; direct move to done by the assignee is allowed and logged | API, DB |
 | T-19 | Role/HR/head/last-Super-Admin/system-role rules rejected with right codes | API |
 | T-20 | Org A cannot list/read/modify/export B; cross-tenant FK insert fails | Authorization, DB |
 | T-21 | Sensitive profile access; HR read writes audit row | Authorization |
@@ -515,8 +587,8 @@ task assigned, submitted, reviewed, commented, cancelled; team member added; fee
 | T-40 | HR correction (add check-in, set absent); Dept Head correction gives 403 | API, workflow |
 | T-41 | Derived absence incl. weekend, holiday, inactive, not-yet-joined, today before/after end, corrected day; no row inserted by read or job | Integration |
 | T-42 | Team with member from another department gives 422; other-department head gives 404 | API |
-| T-43 | Self/individual/team task creation; TEAM_EMPTY; ASSIGNEE_INACTIVE; Employee assigning gives 403 | Workflow |
-| T-44 | Every legal and illegal transition in 2.8 | Unit, API |
+| T-43 | Self/individual/team task creation; TEAM_EMPTY; ASSIGNEE_INACTIVE; an Employee can assign a ticket in scope, and gets 404 outside it | Workflow |
+| T-44 | Every status to every other in 2.8, forward and back; cancelled is final; completed_at cleared on reopen | Unit, API |
 | T-45 | Submit, resubmit, concurrent double submit | Integration |
 | T-46 | Two reviewers at once: one 200, one 409 ALREADY_REVIEWED | Integration |
 | T-47 | Board visibility per department/team; assignee sees review status | Authorization, API |
@@ -524,5 +596,13 @@ task assigned, submitted, reviewed, commented, cancelled; team member added; fee
 | T-49 | Dashboard figures against fixed fixture per scope incl. boundaries and derived absence | Integration |
 | T-50 | Deactivation with open assignments and sessions | Workflow |
 | T-51 | Email/worker failures; job crash and rerun; no duplicate notifications | Integration |
+| T-52 | Graph shows every ticket to every role, with no description, comment or submission text outside scope | Authorization |
+| T-53 | Self-link, duplicate, direct and long loops refused; two links made at once cannot form a loop | API, Integration |
+| T-54 | Import: 500 tickets saved; one bad ticket saves nothing; all problems listed | Integration |
+| T-55 | Replace: new, changed and deleted match the preview; ticket outside scope refused; PROJECT_CHANGED without force | Integration, Authorization |
+| T-56 | Status and assignees of an unassigned, single and multi-person ticket stay consistent | Integration |
+| T-57 | Handover refused with open tickets; reopening cancels it; only whole-project scope can delete | Workflow, Authorization |
+| T-58 | Project delete writes complete history; a forced failure at each step loses nothing | Integration |
+| T-59 | Dashboard totals equal before and after a project delete | Integration |
 
 Test infrastructure: tests override email provider and clock with fakes; each test in its own transaction or schema; fixtures include two orgs, four roles, three departments with heads, varied teams, multi-role users.

@@ -1,6 +1,6 @@
 # FTL: Feature Ticket List (Agentic Development), BisTech EMS
 
-Version: 2.0 | Date: 2026-11-17
+Version: 2.1 | Date: 2026-12-30
 Read first: PRD.md (what/why), TAD.md (structure), SAD.md (security), FSD.md (exact behaviour and tests T-xx).
 
 Each ticket is one separately deliverable feature with its own **Priority, Dependencies, Checklist and Acceptance Criteria**.
@@ -18,7 +18,7 @@ Build order is driven by **Dependencies** (ticket IDs), not by phases. A ticket 
 
 1. Source of truth order: FSD.md (behaviour) > SAD.md (security) > TAD.md (structure) > PRD.md (intent). On conflict, stop and raise it.
 2. One ticket = one PR-sized change (split if larger). Start only when dependencies are Done.
-3. Never add: Redis, `forwardRef`, serverless backend, hard deletes, check-out, nightly absence jobs, file uploads, or any PRD non-goal.
+3. Never add: Redis, `forwardRef`, serverless backend, hard deletes (except those in FSD 2.12 and 2.13), check-out, nightly absence jobs, file uploads, or any PRD non-goal.
 4. Every controller handler has `@RequirePermission(...)` or `@Public()`. Permission keys come from the single definition in `packages/contracts`.
 5. Schemas live in `packages/contracts` (strict Zod). Responses use explicit DTOs, never entities.
 6. Org id comes from the session only; it is a required argument on every repository function.
@@ -110,6 +110,15 @@ Report: files changed, tests added, assumptions taken (with Q-id)
 | F-059 | Security testing and hardening | P1 | F-054 |
 | F-060 | Accessibility pass | P2 | F-054 |
 | F-061 | Release readiness | P1 | F-055 to F-060 |
+| F-062 | Task board rules in PRD, FSD and FTL | P1 | none |
+| F-063 | Database: projects, links and history | P1 | F-062 |
+| F-064 | Projects, dependencies, board data and free status API | P1 | F-063 |
+| F-065 | Project JSON API | P1 | F-064 |
+| F-066 | Board page | P1 | F-064 |
+| F-067 | Kanban page and ticket panel | P1 | F-064 |
+| F-068 | Add-ticket form, Add project and Edit with JSON | P1 | F-065, F-066 |
+| F-069 | Handover, history and project delete | P1 | F-064, F-066 |
+| F-070 | Switch over to the new task pages | P1 | F-066 to F-069 |
 
 ---
 
@@ -761,10 +770,87 @@ Report: files changed, tests added, assumptions taken (with Q-id)
 
 ---
 
-## 8. Open items that may change tickets
+## 8. Task board tickets
+
+These replace the tasks UI of F-050 and extend F-041 to F-047. Where they differ from an older ticket, such as the allowed status moves in F-042, these win.
+
+### F-062 Task board rules in PRD, FSD and FTL
+**Priority:** P1 | **Depends on:** none
+**Checklist**
+- [ ] Projects, phases, dependencies, free status moves, project JSON, handover and history written down
+- [ ] Non-goals, retention and self-review rules updated
+**Acceptance criteria**
+- No statement in PRD, FSD or FTL contradicts another.
+
+### F-063 Database: projects, links and history
+**Priority:** P1 | **Depends on:** F-062
+**Checklist**
+- [ ] Additive migration for the tables and columns in FSD section 8
+- [ ] Fill `workflow_status` for existing tasks and `task_id` for existing status events
+- [ ] Grants for `ems_app`, delete grants included
+**Acceptance criteria**
+- Runs on an empty and on a filled database; existing tasks and the current UI keep working.
+
+### F-064 Projects, dependencies, board data and free status API
+**Priority:** P1 | **Depends on:** F-063
+**Checklist**
+- [ ] Whole-project scope check in one place
+- [ ] Graph, Kanban, dependency, position, assign and status endpoints
+- [ ] Permissions `task.board.org` and `project.create`
+**Acceptance criteria**
+- T-44, T-52, T-53, T-56 pass.
+
+### F-065 Project JSON API
+**Priority:** P1 | **Depends on:** F-064
+**Checklist**
+- [ ] Template, import, export, replace, dry run
+- [ ] Body limit raised for these routes only
+**Acceptance criteria**
+- T-54, T-55 pass.
+
+### F-066 Board page
+**Priority:** P1 | **Depends on:** F-064
+**Checklist**
+- [ ] React Flow canvas, department > project > phase layout, line routing
+- [ ] Free card movement, linking, tidy up, filters, light and dark
+**Acceptance criteria**
+- 500 tickets pan smoothly; lines never overlap or cross a card; every link can also be edited from the ticket panel by keyboard.
+
+### F-067 Kanban page and ticket panel
+**Priority:** P1 | **Depends on:** F-064
+**Checklist**
+- [ ] Move to any status, assign people, checklist, comments, optional submission
+**Acceptance criteria**
+- Each role sees only its scope.
+
+### F-068 Add-ticket form, Add project and Edit with JSON
+**Priority:** P1 | **Depends on:** F-065, F-066
+**Checklist**
+- [ ] Agent instructions with copy button, paste, live check, preview of new, changed and deleted
+**Acceptance criteria**
+- All inputs work end to end.
+
+### F-069 Handover, history and project delete
+**Priority:** P1 | **Depends on:** F-064, F-066
+**Checklist**
+- [ ] Handover prompt and dialog, history page, dashboard totals
+**Acceptance criteria**
+- T-57, T-58, T-59 pass.
+
+### F-070 Switch over to the new task pages
+**Priority:** P1 | **Depends on:** F-066 to F-069
+**Checklist**
+- [ ] Remove the old tasks UI
+- [ ] Old `/tasks?taskId=` links still open the ticket
+**Acceptance criteria**
+- No route or link to the old UI is left; frontend and server checks pass.
+
+---
+
+## 9. Open items that may change tickets
 - Q9 (email channel/domain): F-006, F-015, F-061.
 - Q13 (MFA in MVP): adds a TOTP ticket (S-12, T-13) after F-010.
-- Q14 (reassign, attachments, recurring): extends F-041 to F-045.
+- Q14 (attachments, recurring): extends F-041 to F-045. Reassignment is decided: F-064.
 - Q16 / Q17 (check-out, stored absence): changes F-030, F-031, F-033.
 - Q2 / Q5 (boards, review rules): F-044, F-047.
 - Q11 / Q15 (retention, on-call): F-055, F-056, F-061.
