@@ -130,6 +130,7 @@ enum FeedbackCategory {
   tasks
   system
   workplace
+  food
   other
 }
 
