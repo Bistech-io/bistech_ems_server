@@ -14,6 +14,7 @@ import type {
   UpdateSubTaskDto,
 } from './dto/sub-task.dto.js';
 import { TasksRepository } from './tasks.repository.js';
+import { buildTicketScope, isWholeProjectInScope, PROJECT_SCOPE_SELECT } from './ticket-scope.js';
 import {
   computeSubTaskProgress,
   type SubTaskProgressStats,
@@ -85,6 +86,7 @@ export class SubTasksService {
         title: true,
         departmentId: true,
         createdBy: true,
+        project: { select: PROJECT_SCOPE_SELECT },
         assignments: {
           where: { status: { not: 'cancelled' } },
           select: {
@@ -107,7 +109,8 @@ export class SubTasksService {
       callerCtx.employeeId !== null &&
       task.assignments.some((a) => a.employeeId === callerCtx.employeeId);
     const isManagedHead =
-      isDeptHead && callerCtx.headedDepartmentIds.includes(task.departmentId);
+      (isDeptHead && callerCtx.headedDepartmentIds.includes(task.departmentId)) ||
+      isWholeProjectInScope(buildTicketScope(caller, callerCtx), task.project);
 
     if (!isSuperAdmin && !isManagedHead && !isCreator && !isAssignee) {
       throw new ForbiddenException({

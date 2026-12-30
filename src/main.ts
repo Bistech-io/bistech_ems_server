@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module.js';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter.js';
+import { projectFileBody } from './projects/project-file-body.js';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -13,6 +14,7 @@ async function bootstrap() {
   }
 
   app.use(cookieParser());
+  app.use(projectFileBody);
   app.setGlobalPrefix('api/v1', { exclude: ['/'] });
   app.useGlobalFilters(new HttpExceptionFilter());
 

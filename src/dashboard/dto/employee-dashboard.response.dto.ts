@@ -30,7 +30,7 @@ export interface EmployeeDashboardTaskItemDto {
   taskId: string;
   title: string;
   priority: 'low' | 'medium' | 'high' | 'urgent';
-  assignmentType: 'self' | 'individual' | 'team';
+  assignmentType: 'self' | 'individual' | 'team' | 'unassigned';
   status: 'todo' | 'in_progress' | 'in_review' | 'changes_requested' | 'done';
   dueDate: string | null;
   isOverdue: boolean;

@@ -3,6 +3,10 @@ import { createSubTaskSchema } from './sub-task.dto.js';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+const linkedTicketsSchema = z
+  .array(z.string().uuid('Each linked ticket must be a valid UUID'))
+  .max(50, 'At most 50 links are allowed');
+
 export const createTaskSchema = z
   .object({
     title: z.string().trim().min(1, 'title is required').max(150, 'title max 150 chars'),
@@ -12,7 +16,13 @@ export const createTaskSchema = z
       .string()
       .regex(ISO_DATE_RE, 'dueDate must be YYYY-MM-DD')
       .optional(),
-    assignmentType: z.enum(['self', 'individual', 'team']),
+    assignmentType: z.enum(['self', 'individual', 'team', 'unassigned']),
+    /** Puts the ticket in a project. The project follows from the phase. */
+    phaseId: z.string().uuid('phaseId must be a valid UUID').optional(),
+    /** Only in a project: the department that does the work, when it is not the project's. */
+    departmentId: z.string().uuid('departmentId must be a valid UUID').optional(),
+    dependsOn: linkedTicketsSchema.optional(),
+    blocks: linkedTicketsSchema.optional(),
     assigneeId: z.string().uuid('assigneeId must be a valid UUID').optional(),
     assigneeIds: z
       .array(z.string().uuid('Each assigneeId must be a valid UUID'))
@@ -28,7 +38,31 @@ export const createTaskSchema = z
   })
   .strict()
   .superRefine((data, ctx) => {
-    if (data.assignmentType === 'self') {
+    if (data.departmentId !== undefined && data.phaseId === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['departmentId'],
+        message: 'departmentId can only be set together with phaseId',
+      });
+    }
+    if (data.assignmentType === 'unassigned') {
+      if (data.phaseId === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['phaseId'],
+          message: 'A task without an assignee needs a project phase',
+        });
+      }
+      for (const field of ['assigneeId', 'assigneeIds', 'teamId'] as const) {
+        if (data[field] !== undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [field],
+            message: `${field} must not be set for unassigned tasks`,
+          });
+        }
+      }
+    } else if (data.assignmentType === 'self') {
       if (data.assigneeId !== undefined || data.assigneeIds !== undefined) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,

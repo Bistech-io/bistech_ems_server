@@ -82,6 +82,7 @@ export class DashboardService {
       taskAssignments,
       openFeedbackCount,
       notifications,
+      historyDoneCount,
     ] = await Promise.all([
       this.dashboardRepo.findHolidayDates(organizationId, monthStart, todayDateStr),
       this.dashboardRepo.findAttendanceInRange(
@@ -94,6 +95,7 @@ export class DashboardService {
       this.dashboardRepo.findTaskAssignments(organizationId, profile.id),
       this.dashboardRepo.countOpenFeedbackByUser(organizationId, userId),
       this.dashboardRepo.findRecentNotifications(organizationId, userId),
+      this.dashboardRepo.countHistoryDone(organizationId, profile.employeeCode),
     ]);
 
     const todayAttendanceRow =
@@ -107,6 +109,7 @@ export class DashboardService {
       todayAttendanceRow,
       firstCheckInDate,
       taskAssignments,
+      historyDoneCount,
       openFeedbackCount,
       notifications,
     });

@@ -66,6 +66,7 @@ describe('TasksService', () => {
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           task: {
             create: vi.fn().mockResolvedValue({
               id: TASK_ID,
@@ -176,6 +177,7 @@ describe('TasksService', () => {
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           task: {
             findUnique: vi.fn().mockResolvedValue({
               id: TASK_ID,
@@ -279,6 +281,7 @@ describe('TasksService', () => {
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           task: {
             create: vi.fn().mockResolvedValue({
               id: TASK_ID,
@@ -337,6 +340,7 @@ describe('TasksService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           task: {
             findUnique: vi.fn().mockResolvedValue({
               id: TASK_ID,
@@ -374,6 +378,7 @@ describe('TasksService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           task: {
             findUnique: vi.fn().mockResolvedValue({
               id: TASK_ID,
@@ -426,6 +431,7 @@ describe('TasksService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           task: {
             create: vi.fn().mockResolvedValue({
               id: TASK_ID,
@@ -504,6 +510,7 @@ describe('TasksService', () => {
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           task: {
             create: vi.fn().mockResolvedValue({
               id: TASK_ID,
@@ -773,6 +780,7 @@ describe('TasksService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           task: {
             findUnique: vi.fn().mockResolvedValue({
               id: TASK_ID,
@@ -896,6 +904,7 @@ describe('TasksService', () => {
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           task: {
             create: vi.fn().mockResolvedValue({
               id: TASK_ID,
@@ -1015,6 +1024,7 @@ describe('TasksService', () => {
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           task: {
             create: vi.fn().mockResolvedValue({
               id: TASK_ID,
@@ -1116,6 +1126,7 @@ describe('TasksService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           task: {
             findUnique: vi.fn().mockResolvedValue({ id: TASK_ID, title: 'Delete me' }),
             findMany: vi.fn().mockResolvedValue([{ id: 'old-task-1' }, { id: 'old-task-2' }]),
@@ -1279,6 +1290,7 @@ describe('TasksService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           task: {
             findUnique: vi.fn().mockResolvedValue({
               id: TASK_ID,

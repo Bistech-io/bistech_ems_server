@@ -700,8 +700,8 @@ Fail-closed: a route with neither `@RequirePermission()` nor `@Public()` is deni
 - UUID PKs (`gen_random_uuid()`, built in since PostgreSQL 13, no extension needed); `employee_code` (e.g. BST-00123) is a separate business key, formatted by the app from `employee_code_prefix` + `last_employee_number` padded to 5 digits.
 - `TIMESTAMPTZ` UTC for instants; `DATE` for joining date, due date, holiday date, `work_date` (org timezone).
 - snake_case plural tables; camelCase in JSON.
-- No hard delete of employees, attendance, tasks, submissions, audit. The app role physically lacks `DELETE` on them (7.2).
-- Append-only (trigger + grants): `audit_logs`, `task_status_events`, and also `employee_employment_history`, `attendance_corrections`, `task_comments` (FSD calls these append-only or immutable).
+- No hard delete of employees, attendance, audit. The app role physically lacks `DELETE` on them (7.2). Tasks and their children are deleted only as FSD 2.12 and 2.13 describe: after a confirmed JSON replace, or after the finished project is saved to `project_history`.
+- Append-only (trigger + grants): `audit_logs`, `task_status_events`, and also `employee_employment_history`, `attendance_corrections`, `task_comments` (FSD calls these append-only or immutable), and `project_history`. `task_status_events` and `task_comments` block updates only; they are deleted together with their ticket.
 - Migrations: plain SQL files, separate deploy step before the new version starts, backward compatible, run over a direct connection as `ems_migrator`. Never on app start.
 - Generic `updated_at` trigger on every table that has the column.
 - Row-Level Security is deferred (SAD section 4); tenant isolation is composite FKs + required `organizationId` repository arguments.
@@ -724,7 +724,7 @@ Fail-closed: a route with neither `@RequirePermission()` nor `@Public()` is deni
 |---|---|---|
 | admin / superuser | one-time bootstrap per environment | runs `infra/db/bootstrap-roles.sql` |
 | `ems_migrator` | owns the schema and objects; used only by the migration step (`prisma migrate deploy`, `scripts/migrate-pgboss.ts`) | DDL; never used by API or worker |
-| `ems_app` | runtime role for API and worker | no DDL; `SELECT/INSERT/UPDATE` on business tables; **`INSERT + SELECT` only** on the five append-only tables; `DELETE` only on `user_sessions`, `auth_tokens`, `otp_challenges`, `notifications`, `idempotency_keys` (cleanup jobs), `user_roles` (role replacement) and `holidays` (FSD `DELETE /holidays/{id}`); `SELECT` only on `permissions`; role-level `statement_timeout = 10s` and `idle_in_transaction_session_timeout = 30s` |
+| `ems_app` | runtime role for API and worker | no DDL; `SELECT/INSERT/UPDATE` on business tables; **`INSERT + SELECT` only** on `audit_logs`, `employee_employment_history`, `attendance_corrections` and `project_history`; no `UPDATE` on `task_status_events` and `task_comments`; `DELETE` only on `user_sessions`, `auth_tokens`, `otp_challenges`, `notifications`, `idempotency_keys` (cleanup jobs), `user_roles` (role replacement) and `holidays` (FSD `DELETE /holidays/{id}`), and on `tasks`, `task_assignments`, `task_submissions`, `task_comments`, `task_status_events`, `projects`, `project_phases`, `task_dependencies`, `task_board_positions` (FSD 2.12, 2.13); `SELECT` only on `permissions`; role-level `statement_timeout = 10s` and `idle_in_transaction_session_timeout = 30s` |
 
 `ems_app` also needs `USAGE` and DML on the `pgboss` schema, granted by `migrate-pgboss.ts` after it installs pg-boss as `ems_migrator`. API and worker start pg-boss with `migrate: false`.
 
@@ -1213,7 +1213,7 @@ CREATE TABLE task_submissions (
   CONSTRAINT task_submissions_version_key UNIQUE (assignment_id, version),
   CONSTRAINT task_submissions_no_self_review CHECK (reviewed_by <> submitted_by),
   CONSTRAINT task_submissions_review_shape CHECK (
-    (review_status IN ('approved','changes_requested')) = (reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL)),
+    (review_status IN ('approved','changes_requested')) = (reviewed_at IS NOT NULL)),   -- reviewed_by: see 7.5, 19
   CONSTRAINT task_submissions_changes_need_note CHECK (review_status <> 'changes_requested' OR review_note IS NOT NULL)
 );
 CREATE UNIQUE INDEX task_submissions_one_pending_key ON task_submissions (assignment_id) WHERE review_status = 'pending';
@@ -1440,6 +1440,9 @@ The FSD section 8 dictionary lists key columns only. Finalizing the DDL required
 | 14 | `departments.head_employee_id` FK is added after `employees` is created | Circular reference between departments and employees |
 | 15 | Organization settings defaults follow PRD A6: start 10:00, grace 15, end 18:30, weekend Fri and Sat stored as ISO weekdays `[5,6]` | FTL F-020 says 09:00 and 17:00; PRD wins as the intent document. **Raise in review** and align F-020 |
 | 16 | Password length is 12 to 128 everywhere | SAD section 2 password table says "08 to 32", which contradicts SAD S-02, FSD section 5 and FTL F-014. Treated as a typo; fix SAD.md |
+| 17 | Task board tables (F-063): `projects`, `project_phases`, `task_dependencies`, `task_board_positions`, `project_history`, and `tasks.project_id`, `phase_id`, `ref`, `workflow_status`. They come on top of the tables counted in 7.1. The Prisma migration `20261230150000_add_projects_links_and_history` is the source for their DDL | FSD 2.11 to 2.13 |
+| 18 | `task_status_events.assignment_id` is nullable and `task_id` is added; at least one is set | A ticket with no assignee has no assignment row. Older events stay as they are, because the table blocks updates |
+| 19 | `task_submissions`: `reviewed_by` may be empty on a reviewed submission. This replaces the reviewer part of decision 7 | FSD 2.8: the submitter can move the ticket to `done` directly, and cannot be recorded as reviewer |
 
 ### 7.6 Indexes
 
@@ -1520,13 +1523,15 @@ Each row needs an automated test in `apps/api/test/db/`. The "Run" column record
 | Team task has a team, others do not | CHECK | yes |
 | One assignment per employee per task | `UNIQUE (task_id, employee_id)` | yes |
 | One pending submission per assignment | Partial unique index | yes |
-| Reviewer is never the submitter | CHECK | yes |
-| Reviewed status requires reviewer and time; at most 5 links | CHECKs | yes |
+| Reviewer is never the submitter (review endpoint) | CHECK | yes |
+| Reviewed status requires a time; at most 5 links | CHECKs | yes |
 | One live OTP per user and purpose; attempts capped | Partial unique + CHECK | yes |
 | Duplicate notifications impossible | `UNIQUE (user_id, dedupe_key)` | yes |
 | `updated_at` always moves | Trigger | yes |
 | `managed_employee_ids()` returns the headed department's employees | SQL function | yes |
-| `ems_app` cannot UPDATE/DELETE/TRUNCATE the append-only tables; trigger blocks them even for a superuser | Grants + triggers | yes |
+| `ems_app` cannot UPDATE/DELETE/TRUNCATE the append-only tables; trigger blocks them even for a superuser. Exception: `task_status_events` and `task_comments` rows go with their ticket | Grants + triggers | yes |
+| Ticket has a project, phase and ref together or none; its phase belongs to the same project | CHECK + composite FK | yes |
+| No self-link or duplicate link; links stay inside one organization | CHECK + PK + composite FKs | yes |
 | `ems_app` has no DDL and cannot delete employees | Grants | yes |
 | Inactive employee requires `exit_date >= joining_date` | CHECK | not yet |
 | Department head must be an employee of the same organization | Composite FK | not yet |

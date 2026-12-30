@@ -54,6 +54,7 @@ describe('TasksWorkflowService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           taskSubmission: {
             findFirst: vi.fn().mockResolvedValue({
               id: SUB_ID,
@@ -88,6 +89,7 @@ describe('TasksWorkflowService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           taskSubmission: {
             findFirst: vi.fn().mockResolvedValue({
               id: SUB_ID,
@@ -128,6 +130,7 @@ describe('TasksWorkflowService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           taskSubmission: {
             findFirst: vi.fn().mockResolvedValue({
               id: SUB_ID,
@@ -216,6 +219,8 @@ describe('TasksWorkflowService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
+          taskSubmission: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
           taskAssignment: {
             findUnique: vi.fn().mockResolvedValue({
               id: ASG_ID,
@@ -273,6 +278,7 @@ describe('TasksWorkflowService', () => {
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           department: {
             findFirst: vi.fn().mockResolvedValue({
               headEmployee: { userId: 'head-user-1' },
@@ -323,6 +329,7 @@ describe('TasksWorkflowService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           taskAssignment: {
             findUnique: vi.fn().mockResolvedValue({
               id: ASG_ID,
@@ -368,7 +375,7 @@ describe('TasksWorkflowService', () => {
     expect(eventCreate).toHaveBeenCalled();
   });
 
-  it('allows assignee to mark non-review task done and submit review task to in_review', async () => {
+  it('allows assignee to mark a task done, also when it asks for a review', async () => {
     const now = new Date();
     const assignmentUpdate = vi.fn().mockResolvedValue({
       id: ASG_ID,
@@ -382,6 +389,8 @@ describe('TasksWorkflowService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
+          taskSubmission: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
           taskAssignment: {
             findUnique: vi.fn().mockResolvedValue({
               id: ASG_ID,
@@ -419,6 +428,7 @@ describe('TasksWorkflowService', () => {
     const reviewRequiredPrisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           taskAssignment: {
             findUnique: vi.fn().mockResolvedValue({
               id: ASG_ID,
@@ -429,14 +439,22 @@ describe('TasksWorkflowService', () => {
               completedAt: null,
               task: { id: TASK_ID, status: 'active', departmentId: DEPT_ID, requiresReview: true },
             }),
+            update: assignmentUpdate,
           },
+          taskSubmission: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+          taskStatusEvent: { create: eventCreate },
         }),
       ),
     } as unknown as PrismaService;
     const reviewService = new TasksWorkflowService(reviewRequiredPrisma, repo);
-    await expect(
-      reviewService.updateAssignmentStatus(ASG_ID, { status: 'done' }, EMPLOYEE_CALLER, TASK_ID),
-    ).rejects.toThrow(ConflictException);
+    // A review step is optional: approval often happens in person (FSD 2.8).
+    const reviewed = await reviewService.updateAssignmentStatus(
+      ASG_ID,
+      { status: 'done' },
+      EMPLOYEE_CALLER,
+      TASK_ID,
+    );
+    expect(reviewed.status).toBe('done');
   });
 
   it('transitions open assignments to in_review when requestTaskReview targets dept_head', async () => {
@@ -463,6 +481,7 @@ describe('TasksWorkflowService', () => {
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           department: {
             findFirst: vi.fn().mockResolvedValue({
               headEmployee: { userId: 'head-user-1' },
@@ -505,6 +524,8 @@ describe('TasksWorkflowService', () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
+          $queryRaw: vi.fn().mockResolvedValue([]),
+          taskSubmission: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
           taskAssignment: {
             findUnique: vi.fn().mockResolvedValue({
               id: ASG_ID,

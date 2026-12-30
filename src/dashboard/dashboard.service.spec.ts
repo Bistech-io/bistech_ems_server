@@ -42,6 +42,7 @@ function createMockRepo(overrides: Partial<DashboardRepository> = {}): Dashboard
       },
     ]),
     findTaskAssignments: vi.fn().mockResolvedValue([]),
+    countHistoryDone: vi.fn().mockResolvedValue(0),
     countOpenFeedbackByUser: vi.fn().mockResolvedValue(1),
     findRecentNotifications: vi.fn().mockResolvedValue([]),
     findOrganizationConfig: vi.fn().mockResolvedValue({
