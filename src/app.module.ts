@@ -11,6 +11,7 @@ import { DashboardModule } from './dashboard/index.js';
 import { OrganizationModule } from './organization/organization.module.js';
 import { UsersModule } from './users/index.js';
 import { TasksModule } from './tasks/index.js';
+import { ProjectsModule } from './projects/index.js';
 import { TeamsModule } from './teams/index.js';
 import { FeedbackModule } from './feedback/index.js';
 import { NotificationsModule } from './notifications/index.js';
@@ -28,6 +29,7 @@ import { RemoteWorkspaceModule } from './remote-workspace/index.js';
     OrganizationModule,
     UsersModule,
     TasksModule,
+    ProjectsModule,
     TeamsModule,
     FeedbackModule,
     NotificationsModule,

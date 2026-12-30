@@ -786,14 +786,15 @@ These replace the tasks UI of F-050 and extend F-041 to F-047. Where they differ
 **Priority:** P1 | **Depends on:** F-062
 **Checklist**
 - [ ] Additive migration for the tables and columns in FSD section 8
-- [ ] Fill `workflow_status` for existing tasks and `task_id` for existing status events
-- [ ] Grants for `ems_app`, delete grants included
+- [ ] Fill `workflow_status` for existing tasks
+- [ ] Grants for `ems_app` on the new tables (delete on task tables is already granted)
 **Acceptance criteria**
 - Runs on an empty and on a filled database; existing tasks and the current UI keep working.
 
 ### F-064 Projects, dependencies, board data and free status API
 **Priority:** P1 | **Depends on:** F-063
 **Checklist**
+- [ ] Every existing task write also updates `workflow_status`; fill it once more in a migration, because the old code does not
 - [ ] Whole-project scope check in one place
 - [ ] Graph, Kanban, dependency, position, assign and status endpoints
 - [ ] Permissions `task.board.org` and `project.create`

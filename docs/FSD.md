@@ -178,7 +178,7 @@ One file is one project (format 1.0): `project` (key, name, department, phases) 
 - **New project** (`project.create`): the caller picks a department, gets the instructions and format for an agent, pastes the answer and confirms. The key must be new. Missing `status` means `todo`.
 - **Replace**: the caller exports the project's tickets that are in their scope, and submits the changed file. A preview lists new, changed and deleted tickets. After confirming, the file is the full truth for those tickets: same `ref` updates, new `ref` creates, missing `ref` is deleted with its comments and submissions. Links from other tickets to a deleted one are removed. A missing `status` or checklist `done` keeps the current value.
 - Only people with the whole project in scope can change its name or phases. A ticket outside scope in the file is an error.
-- The export carries `project.revision`. If the project changed since, the save returns 409 `PROJECT_CHANGED` unless the caller confirms with `force`.
+- The export carries `project.revision`, a fingerprint of the exported project and tickets. If any of that changed since, the save returns 409 `PROJECT_CHANGED` unless the caller confirms with `force`.
 - Everything is checked before anything is saved. All problems are returned by ticket, and one problem stops the whole file. The save is one transaction.
 - Each added person gets one summary notification per file.
 
@@ -420,7 +420,7 @@ Unknown body fields rejected (422 `VALIDATION_ERROR` with per-field details).
 | POST /attendance/check-in | no time field; optional note max 200 |
 | POST /attendance/corrections | workDate not future, not older than 31 days (configurable); checkInAt ISO instant on workDate, required unless status absent; status present/late/absent; reason 10 to 500 |
 | POST /teams | name 2 to 80; departmentId headed by caller (Super Admin any); memberIds unique active employees of that department, max 50 |
-| POST /tasks | title 1 to 150; description max 4000; priority in vocabulary; dueDate not past, not > 2 years ahead; assigneeId only for individual, teamId only for team, neither for self; requiresReview boolean |
+| POST /tasks | title 1 to 150; description max 4000; priority in vocabulary; dueDate not past, not > 2 years ahead; assigneeId only for individual, teamId only for team, neither for self; requiresReview boolean; in a project: phaseId, optional departmentId, dependsOn and blocks (up to 50 ticket ids each); unassigned needs phaseId |
 | POST /projects/import, PUT /projects/{id}/tickets | key `^[A-Z][A-Z0-9]{1,9}$`; 1 to 12 different phases, each 1 to 60; 1 to 500 tickets; ref starts with key and a dash, max 40; title 1 to 150; checklist up to 50 items, title 1 to 200; no loops; body limit raised for these routes only |
 | POST handover | handedOverTo 1 to 120; note max 500 |
 | POST submissions | note 1 to 2000; links up to 5 https URLs, each max 500 chars |
@@ -479,7 +479,7 @@ Counts filtered by caller scope; "today" uses org timezone; one shared implement
 | organizations | id, name, slug, timezone, settings JSONB, allowed_office_ips TEXT[], employee_code_prefix, last_employee_number | unique slug; settings: work start, grace, work end, weekend days; `allowed_office_ips` enforces office-only attendance check-in/out; counter incremented under row lock |
 | users | id, organization_id, email, display_name, password_hash, account_status, failed_login_count, locked_until, last_login_at | unique (org, lower(email)); active requires hash |
 | roles | id, organization_id, name, is_system | unique (org, name); 4 seeded |
-| permissions | id, key, description | global; 32 rows |
+| permissions | id, key, description | global; 34 rows |
 | role_permissions | role_id, permission_id, scope | PK (role_id, permission_id) |
 | user_roles | user_id, role_id, organization_id, assigned_by, assigned_at | PK (user_id, role_id); FK (org) |
 | user_sessions | id, user_id, family_id, refresh_token_hash, user_agent, ip_address, expires_at, revoked_at | unique hash |
@@ -498,7 +498,7 @@ Counts filtered by caller scope; "today" uses org timezone; one shared implement
 | team_members | id, organization_id, team_id, employee_id, added_by, added_at, removed_at | partial unique (team_id, employee_id) WHERE removed_at IS NULL; trigger: employee dept = team dept |
 | tasks | id, organization_id, title, description, priority, due_date, assignment_type, team_id, department_id, requires_review, status, created_by, cancelled_at | CHECK ((assignment_type='team') = (team_id IS NOT NULL)); title 1 to 150 |
 | tasks (board columns) | project_id, phase_id, ref, workflow_status | first three nullable; unique (organization_id, ref); phase belongs to the same project |
-| projects | id, organization_id, department_id, key, name, description, revision, created_by, handed_over_to, handover_note, handed_over_by, handed_over_at | unique (organization_id, key) |
+| projects | id, organization_id, department_id, key, name, description, created_by, handed_over_to, handover_note, handed_over_by, handed_over_at | unique (organization_id, key) |
 | project_phases | id, organization_id, project_id, name, position | unique (project_id, name) |
 | task_dependencies | organization_id, blocker_task_id, blocked_task_id, created_by, created_at | unique pair; CHECK blocker <> blocked; deleted with either task |
 | task_board_positions | organization_id, task_id, dx, dy, updated_by | one per task; deleted with the task |
@@ -506,7 +506,7 @@ Counts filtered by caller scope; "today" uses org timezone; one shared implement
 | task_assignments | id, organization_id, task_id, employee_id, status, started_at, submitted_at, completed_at | unique (task_id, employee_id) |
 | task_submissions | id, organization_id, assignment_id, version, note, links JSONB, submitted_by, submitted_at, review_status, reviewed_by, reviewed_at, review_note | unique (assignment_id, version); one pending per assignment; CHECK reviewed_by <> submitted_by; links <= 5 URLs |
 | task_comments | id, organization_id, task_id, author_user_id, body, created_at | body 1 to 2000; immutable |
-| task_status_events | id, organization_id, task_id, assignment_id, from_status, to_status, actor_user_id, created_at | append-only (trigger), deleted only together with its ticket; assignment_id empty for a ticket with no assignee |
+| task_status_events | id, organization_id, task_id, assignment_id, from_status, to_status, actor_user_id, created_at | append-only (trigger), deleted only together with its ticket; for a ticket with no assignee, assignment_id is empty and task_id is set; otherwise the ticket is found through the assignment |
 | feedback_items | id, organization_id, submitted_by, is_notice, kind, category, subject, body, status, resolution_note, handled_by, handled_at | subject 5 to 150; body 10 to 4000; `is_notice` default false |
 | feedback_comments | id, organization_id, feedback_id, author_user_id, body, created_at, updated_at | FK to `feedback_items (organization_id, id)` ON DELETE CASCADE; body 1 to 2000 |
 | notifications | id, organization_id, user_id, type, title, body, payload, dedupe_key, read_at | unique (user_id, dedupe_key) |
@@ -531,8 +531,8 @@ ILIKE `'%x%'` is not served; add pg_trgm only if slow.
 | Task creation | task, assignments, events, notifications, audit | idempotency; unique assignment; lock team row |
 | Submission | next version, assignment in_review | lock assignment; partial unique pending |
 | Review | submission, assignment, event, audit | `UPDATE ... WHERE review_status='pending'` |
-| Ticket status | workflow_status, assignments, pending submission, events, project revision | lock task row |
-| Dependency | link, project revision | per-organization advisory lock; loop check inside |
+| Ticket status | workflow_status, assignments, pending submission, events | lock task row |
+| Dependency | link | per-organization advisory lock; loop check inside |
 | Project import / replace | project, phases, tickets, assignments, checklists, links, notifications, audit | per-organization advisory lock; revision check; idempotency |
 | Project delete | history row, all working rows, audit | lock project row; count check before delete |
 | OTP verify | attempts, compare, consume, issue reset token | conditional update |

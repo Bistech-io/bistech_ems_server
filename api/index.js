@@ -4,6 +4,7 @@ import express from 'express';
 import { ExpressAdapter } from '@nestjs/platform-express';
 import { AppModule } from '../dist/app.module.js';
 import { HttpExceptionFilter } from '../dist/common/filters/http-exception.filter.js';
+import { projectFileBody } from '../dist/projects/project-file-body.js';
 
 let cachedServer;
 
@@ -14,6 +15,7 @@ async function bootstrapServer() {
   const app = await NestFactory.create(AppModule, adapter);
 
   app.use(cookieParser());
+  app.use(projectFileBody);
   app.setGlobalPrefix('api/v1', { exclude: ['/'] });
   app.useGlobalFilters(new HttpExceptionFilter());
 
