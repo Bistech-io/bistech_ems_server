@@ -90,6 +90,7 @@ enum AssignmentType {
   self
   individual
   team
+  unassigned
 }
 
 enum TaskOverallStatus {
@@ -279,6 +280,11 @@ model User {
   taskSubmissionsReviewed    TaskSubmission[]             @relation("TaskSubmissionReviewer")
   taskComments               TaskComment[]                @relation("TaskCommentAuthor")
   taskStatusEventsActed      TaskStatusEvent[]            @relation("TaskStatusEventActor")
+  projectsCreated            Project[]                    @relation("ProjectCreator")
+  projectsHandedOver         Project[]                    @relation("ProjectHandedOverBy")
+  projectsClosed             ProjectHistory[]             @relation("ProjectHistoryClosedBy")
+  taskDependenciesCreated    TaskDependency[]             @relation("TaskDependencyCreator")
+  taskBoardPositionsUpdated  TaskBoardPosition[]          @relation("TaskBoardPositionUpdater")
   boardNoticesSubmitted      BoardNotice[]                @relation("BoardNoticeSubmitter")
   boardNoticesHandled        BoardNotice[]                @relation("BoardNoticeHandler")
   boardOpinionsSubmitted     BoardOpinion[]               @relation("BoardOpinionSubmitter")
@@ -433,6 +439,8 @@ model Department {
 
   employees   Employee[]   @relation("DepartmentEmployees")
   teams       Team[]
+  projects       Project[]
+  projectHistory ProjectHistory[]
   tasks       Task[]
   remoteDesks RemoteDesk[]
 
@@ -683,6 +691,10 @@ model Task {
   departmentId   String            @map("department_id") @db.Uuid
   requiresReview Boolean           @map("requires_review")
   status         TaskOverallStatus @default(active)
+  projectId      String?           @map("project_id") @db.Uuid
+  phaseId        String?           @map("phase_id") @db.Uuid
+  ref            String?           @db.Text
+  workflowStatus AssignmentStatus  @default(todo) @map("workflow_status")
   createdBy      String            @map("created_by") @db.Uuid
   cancelledAt    DateTime?         @map("cancelled_at") @db.Timestamptz()
   cancelReason   String?           @map("cancel_reason") @db.Text
@@ -693,11 +705,20 @@ model Task {
   department Department @relation(fields: [organizationId, departmentId], references: [organizationId, id])
   creator    User       @relation("TaskCreator", fields: [organizationId, createdBy], references: [organizationId, id])
 
+  project    Project?      @relation(fields: [organizationId, projectId], references: [organizationId, id], onDelete: Restrict)
+  phase      ProjectPhase? @relation(fields: [organizationId, projectId, phaseId], references: [organizationId, projectId, id], onDelete: Restrict)
+
   assignments TaskAssignment[]
   comments    TaskComment[]
   subTasks    SubTask[]
+  statusEvents  TaskStatusEvent[]
+  waitsFor      TaskDependency[]   @relation("BlockedTask")
+  blocks        TaskDependency[]   @relation("BlockerTask")
+  boardPosition TaskBoardPosition?
 
   @@unique([organizationId, id])
+  @@unique([organizationId, ref])
+  @@index([organizationId, projectId, phaseId])
   @@index([organizationId, departmentId, status, dueDate])
   @@index([teamId])
   @@index([createdBy])
@@ -791,17 +812,120 @@ model TaskComment {
 model TaskStatusEvent {
   id             String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   organizationId String            @map("organization_id") @db.Uuid
-  assignmentId   String            @map("assignment_id") @db.Uuid
+  taskId         String?           @map("task_id") @db.Uuid
+  assignmentId   String?           @map("assignment_id") @db.Uuid
   fromStatus     AssignmentStatus? @map("from_status")
   toStatus       AssignmentStatus  @map("to_status")
   actorUserId    String?           @map("actor_user_id") @db.Uuid
   createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz()
 
-  assignment TaskAssignment @relation(fields: [organizationId, assignmentId], references: [organizationId, id])
+  task       Task?           @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Cascade)
+  assignment TaskAssignment? @relation(fields: [organizationId, assignmentId], references: [organizationId, id], onDelete: Restrict)
   actor      User?          @relation("TaskStatusEventActor", fields: [organizationId, actorUserId], references: [organizationId, id])
 
   @@index([assignmentId, createdAt, id])
+  @@index([taskId, createdAt, id])
   @@map("task_status_events")
+}
+
+model Project {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  departmentId   String    @map("department_id") @db.Uuid
+  key            String    @db.Text
+  name           String    @db.Text
+  description    String?   @db.Text
+  createdBy      String    @map("created_by") @db.Uuid
+  handedOverTo   String?   @map("handed_over_to") @db.Text
+  handoverNote   String?   @map("handover_note") @db.Text
+  handedOverBy   String?   @map("handed_over_by") @db.Uuid
+  handedOverAt   DateTime? @map("handed_over_at") @db.Timestamptz()
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  department       Department @relation(fields: [organizationId, departmentId], references: [organizationId, id])
+  creator          User       @relation("ProjectCreator", fields: [organizationId, createdBy], references: [organizationId, id])
+  handedOverByUser User?      @relation("ProjectHandedOverBy", fields: [organizationId, handedOverBy], references: [organizationId, id], onDelete: Restrict)
+
+  phases ProjectPhase[]
+  tasks  Task[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, key])
+  @@index([organizationId, departmentId])
+  @@map("projects")
+}
+
+model ProjectPhase {
+  id             String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  projectId      String @map("project_id") @db.Uuid
+  name           String @db.Text
+  position       Int
+
+  project Project @relation(fields: [organizationId, projectId], references: [organizationId, id], onDelete: Cascade)
+  tasks   Task[]
+
+  @@unique([organizationId, projectId, id])
+  @@unique([projectId, name])
+  @@map("project_phases")
+}
+
+/// The blocker must finish before the blocked task can start.
+model TaskDependency {
+  organizationId String   @map("organization_id") @db.Uuid
+  blockerTaskId  String   @map("blocker_task_id") @db.Uuid
+  blockedTaskId  String   @map("blocked_task_id") @db.Uuid
+  createdBy      String   @map("created_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  blocker Task @relation("BlockerTask", fields: [organizationId, blockerTaskId], references: [organizationId, id], onDelete: Cascade)
+  blocked Task @relation("BlockedTask", fields: [organizationId, blockedTaskId], references: [organizationId, id], onDelete: Cascade)
+  creator User @relation("TaskDependencyCreator", fields: [organizationId, createdBy], references: [organizationId, id])
+
+  @@id([blockerTaskId, blockedTaskId])
+  @@index([blockedTaskId])
+  @@index([organizationId])
+  @@map("task_dependencies")
+}
+
+/// Offset from the automatic place on the board. Only for cards moved by hand.
+model TaskBoardPosition {
+  taskId         String   @id @map("task_id") @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  dx             Float
+  dy             Float
+  updatedBy      String   @map("updated_by") @db.Uuid
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  task    Task @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Cascade)
+  updater User @relation("TaskBoardPositionUpdater", fields: [organizationId, updatedBy], references: [organizationId, id])
+
+  @@unique([organizationId, taskId])
+  @@map("task_board_positions")
+}
+
+/// One compact, append-only record per finished project.
+model ProjectHistory {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  key            String   @db.Text
+  name           String   @db.Text
+  departmentId   String   @map("department_id") @db.Uuid
+  handedOverTo   String   @map("handed_over_to") @db.Text
+  handedOverAt   DateTime @map("handed_over_at") @db.Timestamptz()
+  closedBy       String   @map("closed_by") @db.Uuid
+  closedAt       DateTime @default(now()) @map("closed_at") @db.Timestamptz()
+  ticketCount    Int      @map("ticket_count")
+  doneCount      Int      @map("done_count")
+  data           Json
+
+  department Department @relation(fields: [organizationId, departmentId], references: [organizationId, id])
+  closer     User       @relation("ProjectHistoryClosedBy", fields: [organizationId, closedBy], references: [organizationId, id])
+
+  @@unique([organizationId, key])
+  @@index([organizationId, closedAt(sort: Desc)])
+  @@map("project_history")
 }
 
 // ------------------------------------------------------
