@@ -125,6 +125,41 @@ describe('UsersService', () => {
     ).rejects.toThrow(ConflictException);
   });
 
+  it.each([
+    { sent: ['employee'], held: ['employee', 'food_announcer'], expected: ['employee', 'food_announcer'] },
+    { sent: ['employee', 'food_announcer'], held: ['employee'], expected: ['employee'] },
+  ])('keeps the Food Announcer role as stored: $held + $sent', async ({ sent, held, expected }) => {
+    const prisma = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          user: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: TARGET_USER_ID,
+              email: 'nadia@bistech.io',
+              displayName: 'Nadia Rahman',
+              accountStatus: 'active',
+              userRoles: held.map((name) => ({ role: { id: name, name } })),
+            }),
+          },
+          role: {
+            findMany: vi.fn(async ({ where }: { where: { name: { in: string[] } } }) =>
+              where.name.in.map((name) => ({ id: name, name })),
+            ),
+          },
+          userRole: { deleteMany: vi.fn(), createMany: vi.fn() },
+          auditLog: { create: vi.fn() },
+        }),
+      ),
+    } as unknown as PrismaService;
+
+    const updated = await new UsersService(prisma).updateUserRoles(
+      TARGET_USER_ID,
+      { roles: sent },
+      SUPER_ADMIN,
+    );
+    expect(updated.roles).toEqual(expected);
+  });
+
   it('replaces user roles and writes audit log when Super Admin promotes employee to HR Manager', async () => {
     const deleteMany = vi.fn().mockResolvedValue({ count: 1 });
     const createMany = vi.fn().mockResolvedValue({ count: 2 });

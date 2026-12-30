@@ -7,6 +7,7 @@ export const feedbackCategorySchema = z.enum([
   'tasks',
   'system',
   'workplace',
+  'food',
   'other',
 ]);
 export const feedbackStatusSchema = z.enum(['open', 'in_review', 'resolved', 'closed']);
@@ -19,12 +20,12 @@ export const createFeedbackSchema = z
     subject: z
       .string()
       .trim()
-      .min(5, 'Subject must be at least 5 characters')
+      .min(1, 'Subject is required')
       .max(150, 'Subject cannot exceed 150 characters'),
     body: z
       .string()
       .trim()
-      .min(10, 'Description must be at least 10 characters')
+      .min(1, 'Description is required')
       .max(4000, 'Description cannot exceed 4000 characters'),
     pinExpiresAt: z
       .string()
@@ -34,6 +35,36 @@ export const createFeedbackSchema = z
   })
   .strict()
   .superRefine((data, ctx) => {
+    // A food menu can have a short title and a single short item, such as "Egg".
+    if (data.category !== 'food' && data.subject.length < 5) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['subject'],
+        message: 'Subject must be at least 5 characters',
+      });
+    }
+    if (data.category !== 'food' && data.body.length < 10) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['body'],
+        message: 'Description must be at least 10 characters',
+      });
+    }
+    if (data.category === 'food' && !data.isNotice) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['category'],
+        message: 'The food category is only for food announcements',
+      });
+    }
+    // Food expires at the end of its serving date, so the menu of a past day is always deleted.
+    if (data.category === 'food' && data.isNotice && !data.pinExpiresAt) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['pinExpiresAt'],
+        message: 'A food announcement needs a serving date',
+      });
+    }
     if (data.pinExpiresAt) {
       if (!data.isNotice) {
         ctx.addIssue({
