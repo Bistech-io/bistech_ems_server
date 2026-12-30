@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
-import { isDepartmentHeadRole } from '../auth/role.utils.js';
+import { FOOD_ANNOUNCER_ROLE_NAME, isDepartmentHeadRole } from '../auth/role.utils.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { runInBackground } from '../common/utils/background.util.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
@@ -217,7 +217,14 @@ export class FeedbackService {
     idempotencyKey?: string,
   ) {
     const isNotice = Boolean(dto.isNotice);
-    if (isNotice && !this.canPostNotice(caller)) {
+    const isFood = isNotice && dto.category === 'food';
+    if (isFood && !caller.roles.includes(FOOD_ANNOUNCER_ROLE_NAME)) {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'Only the assigned Food Announcer can announce the food menu',
+      });
+    }
+    if (isNotice && !isFood && !this.canPostNotice(caller)) {
       throw new ForbiddenException({
         code: 'FORBIDDEN',
         message: 'Only Super Admins, HR Managers, or Department Heads can post a notice',
@@ -305,7 +312,7 @@ export class FeedbackService {
             events: activeUsers.map((u) => ({
               userId: u.id,
               type: 'board.notice.pinned',
-              title: `New notice pinned: ${created.subject}`,
+              title: `${isFood ? 'Food menu announced' : 'New notice pinned'}: ${created.subject}`,
               body: dto.body.slice(0, 120),
               payload: {
                 feedbackId: created.id,

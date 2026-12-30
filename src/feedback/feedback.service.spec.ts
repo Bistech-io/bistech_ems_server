@@ -420,6 +420,37 @@ describe('FeedbackService', () => {
     ).resolves.toEqual({ id: noteId });
   });
 
+  it('lets only the Food Announcer post food, expiring at the end of its serving date', async () => {
+    const create = vi.fn().mockResolvedValue(makeNoticeRow({ category: 'food' }));
+    const service = new FeedbackService({
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({ boardNotice: { create }, auditLog: { create: vi.fn() } }),
+      ),
+    } as unknown as PrismaService);
+    const food = {
+      isNotice: true,
+      kind: 'suggestion' as const,
+      category: 'food' as const,
+      subject: "Today's Lunch",
+      body: 'Rice, chicken curry and dal',
+      pinExpiresAt: '2027-01-15T18:00:00.000Z',
+    };
+    const announcer = { ...EMPLOYEE_CALLER, roles: ['employee', 'food_announcer'] };
+
+    await expect(service.createFeedback(food, EMPLOYEE_CALLER)).rejects.toThrow(ForbiddenException);
+    await expect(service.createFeedback(food, ADMIN_CALLER)).rejects.toThrow(ForbiddenException);
+    await expect(
+      service.createFeedback({ ...food, category: 'general' }, announcer),
+    ).rejects.toThrow(ForbiddenException);
+    expect(create).not.toHaveBeenCalled();
+
+    await expect(service.createFeedback(food, announcer)).resolves.toMatchObject({
+      isNotice: true,
+      category: 'food',
+    });
+    expect(create.mock.calls[0][0].data.pinExpiresAt).toEqual(new Date(food.pinExpiresAt));
+  });
+
   it('stores notices with pinExpiresAt in boardNotice and rejects regular employees with 403', async () => {
     const expiresIso = '2027-01-15T12:00:00.000Z';
     const noticeCreateMock = vi

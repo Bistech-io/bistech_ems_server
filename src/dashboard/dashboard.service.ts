@@ -1,7 +1,7 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
-import { isDepartmentHeadRole } from '../auth/role.utils.js';
+import { FOOD_ANNOUNCER_ROLE_NAME, isDepartmentHeadRole } from '../auth/role.utils.js';
 import {
   getMonthStartIso,
   getOrgZonedParts,
@@ -25,6 +25,7 @@ const SYSTEM_ROLE_SET = new Set([
   'dept_head',
   'department_head',
   'employee',
+  FOOD_ANNOUNCER_ROLE_NAME,
 ]);
 
 @Injectable()

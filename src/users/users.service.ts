@@ -11,6 +11,7 @@ import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import {
   DEPT_HEAD_ROLE_NAMES,
+  FOOD_ANNOUNCER_ROLE_NAME,
   GUEST_ROLE_NAME,
   isDepartmentHeadRole,
   isDepartmentHeadRoleName,
@@ -24,7 +25,13 @@ import type { ListUsersQueryDto } from './dto/list-users-query.dto.js';
 import type { CreateRoleDto, UpdateRoleDto } from './dto/role.dto.js';
 import type { UpdateUserRolesDto } from './dto/update-user-roles.dto.js';
 
-const RESERVED_ROLE_NAMES = new Set(['department_head', 'all', 'system', GUEST_ROLE_NAME]);
+const RESERVED_ROLE_NAMES = new Set([
+  'department_head',
+  'all',
+  'system',
+  GUEST_ROLE_NAME,
+  FOOD_ANNOUNCER_ROLE_NAME,
+]);
 
 @Injectable()
 export class UsersService {
@@ -527,7 +534,11 @@ export class UsersService {
         if (employeeRole) {
           for (const userId of affectedUserIds) {
             const remainingCount = await tx.userRole.count({
-              where: { organizationId: orgId, userId },
+              where: {
+                organizationId: orgId,
+                userId,
+                role: { name: { not: FOOD_ANNOUNCER_ROLE_NAME } },
+              },
             });
             if (remainingCount === 0) {
               await tx.userRole.create({
@@ -595,7 +606,18 @@ export class UsersService {
     }
 
     const orgId = caller.organizationId;
-    const requestedRoleNames = Array.from(new Set(dto.roles));
+    // Food Announcer is granted and revoked in its own section. Clients echo a user's current
+    // roles back here, so the name is ignored and the stored assignment is kept below.
+    const requestedRoleNames = Array.from(new Set(dto.roles)).filter(
+      (name) => name !== FOOD_ANNOUNCER_ROLE_NAME,
+    );
+
+    if (requestedRoleNames.length === 0) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'At least one role besides Food Announcer is required',
+      });
+    }
 
     if (isGuestRole(requestedRoleNames)) {
       throw new BadRequestException({
@@ -638,6 +660,10 @@ export class UsersService {
           code: 'FORBIDDEN',
           message: 'Guest accounts cannot be given other roles',
         });
+      }
+
+      if (previousRoles.includes(FOOD_ANNOUNCER_ROLE_NAME)) {
+        requestedRoleNames.push(FOOD_ANNOUNCER_ROLE_NAME);
       }
 
       const hadSuperAdmin = previousRoles.includes('super_admin');

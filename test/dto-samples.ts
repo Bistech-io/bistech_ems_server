@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import { assignFoodAnnouncerSchema } from '../src/users/dto/food-announcer.dto.js';
 import { createGuestAccountSchema } from '../src/users/dto/guest-account.dto.js';
 import {
   attendanceListQuerySchema,
@@ -843,10 +844,16 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
       subject: 'Improve filter persistence on Tasks',
       body: 'Keep selected status and assignee filters after page refresh.',
     },
-    shouldPass: [{ label: 'accepts notice payload', patch: { isNotice: true } }],
+    shouldPass: [
+      { label: 'accepts notice payload', patch: { isNotice: true } },
+      { label: 'accepts a short food menu', patch: { isNotice: true, category: 'food', subject: 'egg', body: 'egg', pinExpiresAt: '2099-01-01T18:00:00.000Z' } },
+    ],
     shouldFail: [
       { label: 'rejects subject < 5 chars', patch: { subject: 'Help' }, expectedField: 'subject' },
       { label: 'rejects body < 10 chars', patch: { body: 'Too short' }, expectedField: 'body' },
+      { label: 'rejects a food menu without a serving date', patch: { isNotice: true, category: 'food' }, expectedField: 'pinExpiresAt' },
+      { label: 'rejects an empty food title', patch: { isNotice: true, category: 'food', subject: ' ' }, expectedField: 'subject' },
+      { label: 'rejects an empty food menu', patch: { isNotice: true, category: 'food', body: ' ' }, expectedField: 'body' },
       { label: 'rejects unknown category', patch: { category: 'payroll' }, expectedField: 'category' },
     ],
   },
@@ -951,6 +958,14 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
       { label: 'rejects spaces in username', patch: { username: 'client demo' }, expectedField: 'username' },
       { label: 'rejects an invalid email', patch: { email: 'client' }, expectedField: 'email' },
       { label: 'rejects attempts to set roles', patch: { roles: ['super_admin'] } },
+    ],
+  },
+  {
+    name: 'Users / assignFoodAnnouncerSchema',
+    schema: assignFoodAnnouncerSchema,
+    baseValid: { userId: UUID_1 },
+    shouldFail: [
+      { label: 'rejects an invalid userId', patch: { userId: 'nadia' }, expectedField: 'userId' },
     ],
   },
   {
