@@ -53,7 +53,7 @@ export class FoodAnnouncersService {
       }
 
       // Created on first use, so existing organizations need no re-seed. It carries no
-      // permissions: holding it only allows posting food announcements.
+      // permissions: holding it only allows announcing the food menu.
       const role = await tx.role.upsert({
         where: {
           organizationId_name: { organizationId: orgId, name: FOOD_ANNOUNCER_ROLE_NAME },

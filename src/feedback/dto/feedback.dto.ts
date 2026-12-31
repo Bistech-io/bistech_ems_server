@@ -35,34 +35,27 @@ export const createFeedbackSchema = z
   })
   .strict()
   .superRefine((data, ctx) => {
-    // A food menu can have a short title and a single short item, such as "Egg".
-    if (data.category !== 'food' && data.subject.length < 5) {
+    // Food has its own tables and API (see src/food-menus). The value stays readable, so notices
+    // announced before that change keep working until they expire.
+    if (data.category === 'food') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['category'],
+        message: 'Food is announced from the food menu, not as a board post',
+      });
+    }
+    if (data.subject.length < 5) {
       ctx.addIssue({
         code: 'custom',
         path: ['subject'],
         message: 'Subject must be at least 5 characters',
       });
     }
-    if (data.category !== 'food' && data.body.length < 10) {
+    if (data.body.length < 10) {
       ctx.addIssue({
         code: 'custom',
         path: ['body'],
         message: 'Description must be at least 10 characters',
-      });
-    }
-    if (data.category === 'food' && !data.isNotice) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['category'],
-        message: 'The food category is only for food announcements',
-      });
-    }
-    // Food expires at the end of its serving date, so the menu of a past day is always deleted.
-    if (data.category === 'food' && data.isNotice && !data.pinExpiresAt) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['pinExpiresAt'],
-        message: 'A food announcement needs a serving date',
       });
     }
     if (data.pinExpiresAt) {

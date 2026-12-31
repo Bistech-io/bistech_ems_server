@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import { createFoodMenuSchema, updateFoodMenuSchema } from '../src/food-menus/dto/food-menu.dto.js';
 import { assignFoodAnnouncerSchema } from '../src/users/dto/food-announcer.dto.js';
 import { createGuestAccountSchema } from '../src/users/dto/guest-account.dto.js';
 import {
@@ -846,14 +847,11 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
     },
     shouldPass: [
       { label: 'accepts notice payload', patch: { isNotice: true } },
-      { label: 'accepts a short food menu', patch: { isNotice: true, category: 'food', subject: 'egg', body: 'egg', pinExpiresAt: '2099-01-01T18:00:00.000Z' } },
     ],
     shouldFail: [
       { label: 'rejects subject < 5 chars', patch: { subject: 'Help' }, expectedField: 'subject' },
       { label: 'rejects body < 10 chars', patch: { body: 'Too short' }, expectedField: 'body' },
-      { label: 'rejects a food menu without a serving date', patch: { isNotice: true, category: 'food' }, expectedField: 'pinExpiresAt' },
-      { label: 'rejects an empty food title', patch: { isNotice: true, category: 'food', subject: ' ' }, expectedField: 'subject' },
-      { label: 'rejects an empty food menu', patch: { isNotice: true, category: 'food', body: ' ' }, expectedField: 'body' },
+      { label: 'rejects food, which has its own menu', patch: { isNotice: true, category: 'food', pinExpiresAt: '2099-01-01T18:00:00.000Z' }, expectedField: 'category' },
       { label: 'rejects unknown category', patch: { category: 'payroll' }, expectedField: 'category' },
     ],
   },
@@ -958,6 +956,37 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
       { label: 'rejects spaces in username', patch: { username: 'client demo' }, expectedField: 'username' },
       { label: 'rejects an invalid email', patch: { email: 'client' }, expectedField: 'email' },
       { label: 'rejects attempts to set roles', patch: { roles: ['super_admin'] } },
+    ],
+  },
+  {
+    name: 'Food menus / createFoodMenuSchema',
+    schema: createFoodMenuSchema,
+    baseValid: {
+      servingDate: '2099-01-01',
+      items: [{ dish: 'plain-rice' }, { dish: 'goru-vuna', isMain: true }],
+    },
+    shouldPass: [
+      { label: 'accepts a typed name for an "other" dish', patch: { items: [{ dish: 'vorta-other', customName: 'শুঁটকি ভর্তা' }] } },
+      { label: 'accepts two differently named "other" dishes', patch: { items: [{ dish: 'vorta-other', customName: 'শুঁটকি ভর্তা' }, { dish: 'vorta-other', customName: 'টমেটো ভর্তা' }, { dish: 'salad-other', customName: 'মিক্সড সালাদ' }] } },
+    ],
+    shouldFail: [
+      { label: 'rejects an impossible date', patch: { servingDate: '2099-02-30' }, expectedField: 'servingDate' },
+      { label: 'rejects a date with a time', patch: { servingDate: '2099-01-01T00:00:00Z' }, expectedField: 'servingDate' },
+      { label: 'rejects an empty menu', patch: { items: [] }, expectedField: 'items' },
+      { label: 'rejects an unknown dish', patch: { items: [{ dish: 'pizza' }] }, expectedField: 'items.0.dish' },
+      { label: 'rejects the same dish twice', patch: { items: [{ dish: 'dal' }, { dish: 'dal' }] }, expectedField: 'items.1.dish' },
+      { label: 'rejects two main dishes', patch: { items: [{ dish: 'goru-vuna', isMain: true }, { dish: 'dim-vuna', isMain: true }] }, expectedField: 'items.1.isMain' },
+      { label: 'rejects an "other" dish without a name', patch: { items: [{ dish: 'vaji-other', customName: ' ' }] }, expectedField: 'items.0.customName' },
+      { label: 'rejects a typed name on a known dish', patch: { items: [{ dish: 'dal', customName: 'ডাল' }] }, expectedField: 'items.0.customName' },
+      { label: 'rejects more than 12 dishes', patch: { items: Array.from({ length: 13 }, (_, i) => ({ dish: 'vaji-other', customName: `ভাজি ${i}` })) }, expectedField: 'items' },
+    ],
+  },
+  {
+    name: 'Food menus / updateFoodMenuSchema',
+    schema: updateFoodMenuSchema,
+    baseValid: { items: [{ dish: 'dal' }] },
+    shouldFail: [
+      { label: 'rejects moving a menu to another date', patch: { servingDate: '2099-01-01' } },
     ],
   },
   {
