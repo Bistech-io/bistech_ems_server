@@ -27,6 +27,7 @@ import { TasksRepository } from './tasks.repository.js';
 import {
   buildTicketScope,
   isTicketInScope,
+  isTicketVisible,
   isWholeProjectInScope,
   PROJECT_SCOPE_SELECT,
 } from './ticket-scope.js';
@@ -872,7 +873,12 @@ export class TasksWorkflowService {
     });
   }
 
-  private async assertCanActOnTask(taskId: string, caller: AuthenticatedUser) {
+  /** Reading comments is open to everyone who can see the ticket; the rest needs it in scope. */
+  private async assertCanActOnTask(
+    taskId: string,
+    caller: AuthenticatedUser,
+    access: 'read' | 'write' = 'write',
+  ) {
     const orgId = caller.organizationId;
     const isSuperAdmin = hasPermission(caller, 'task.comment', 'org');
     const isDeptHead =
@@ -911,8 +917,11 @@ export class TasksWorkflowService {
       (isDeptHead && callerCtx.headedDepartmentIds.includes(task.departmentId)) ||
       isWholeProjectInScope(buildTicketScope(caller, callerCtx), task.project);
 
+    const isReader =
+      access === 'read' && isTicketVisible(buildTicketScope(caller, callerCtx), task);
+
     // FSD T-17: Board-only viewers cannot read or post comments (404)
-    if (!isSuperAdmin && !isManagedHead && !isCreator && !isAssignee) {
+    if (!isSuperAdmin && !isManagedHead && !isCreator && !isAssignee && !isReader) {
       throw new NotFoundException({
         code: 'NOT_FOUND',
         message: 'Task not found',
@@ -927,7 +936,7 @@ export class TasksWorkflowService {
     caller: AuthenticatedUser,
     query: ListCommentsQueryDto,
   ) {
-    await this.assertCanActOnTask(taskId, caller);
+    await this.assertCanActOnTask(taskId, caller, 'read');
 
     const comments = await this.prisma.taskComment.findMany({
       where: {

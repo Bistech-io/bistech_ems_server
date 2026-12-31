@@ -33,6 +33,7 @@ import { assertNoTaskLoop, lockTaskLinks } from './task-links.js';
 import {
   buildTicketScope,
   isTicketInScope,
+  isTicketVisible,
   isWholeProjectInScope,
   PROJECT_SCOPE_SELECT,
   ticketScopeWhere,
@@ -834,10 +835,10 @@ export class TasksService {
       callerCtx.employeeId !== null &&
       task.assignments.some((a) => a.employeeId === callerCtx.employeeId);
     const isManagedHead =
-      (isDeptHead && callerCtx.headedDepartmentIds.includes(task.departmentId)) ||
-      isWholeProjectInScope(buildTicketScope(caller, callerCtx), task.project);
+      isDeptHead && callerCtx.headedDepartmentIds.includes(task.departmentId);
+    const isVisible = isTicketVisible(buildTicketScope(caller, callerCtx), task);
 
-    if (!isSuperAdmin && !isManagedHead && !isCreator && !isAssignee) {
+    if (!isSuperAdmin && !isManagedHead && !isCreator && !isAssignee && !isVisible) {
       throw new NotFoundException({
         code: 'NOT_FOUND',
         message: 'Task not found',
