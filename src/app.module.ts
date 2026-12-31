@@ -14,6 +14,7 @@ import { TasksModule } from './tasks/index.js';
 import { ProjectsModule } from './projects/index.js';
 import { TeamsModule } from './teams/index.js';
 import { FeedbackModule } from './feedback/index.js';
+import { FoodMenusModule } from './food-menus/index.js';
 import { NotificationsModule } from './notifications/index.js';
 import { RemoteWorkspaceModule } from './remote-workspace/index.js';
 
@@ -32,6 +33,7 @@ import { RemoteWorkspaceModule } from './remote-workspace/index.js';
     ProjectsModule,
     TeamsModule,
     FeedbackModule,
+    FoodMenusModule,
     NotificationsModule,
     RemoteWorkspaceModule,
   ],
