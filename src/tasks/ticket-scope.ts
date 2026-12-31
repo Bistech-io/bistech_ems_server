@@ -3,7 +3,7 @@ import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import { isDepartmentHeadRole, isGuestRole } from '../auth/role.utils.js';
 
-/** Who the caller is, for deciding which tickets and projects they can change (FSD section 1). */
+/** Who the caller is, for deciding which tickets they can see and change (FSD section 1). */
 export interface TicketScope {
   userId: string;
   everything: boolean;
@@ -60,6 +60,7 @@ export function isWholeProjectInScope(
   );
 }
 
+/** May change the ticket. Seeing it is wider: see isTicketVisible. */
 export function isTicketInScope(scope: TicketScope, ticket: ScopedTicket): boolean {
   return (
     scope.everything ||
@@ -70,6 +71,16 @@ export function isTicketInScope(scope: TicketScope, ticket: ScopedTicket): boole
       ticket.assignments.some(
         (a) => a.employeeId === scope.employeeId && a.status !== 'cancelled',
       ))
+  );
+}
+
+/** May read the ticket: everything in scope, and every ticket of the caller's own department. */
+export function isTicketVisible(scope: TicketScope, ticket: ScopedTicket): boolean {
+  return (
+    isTicketInScope(scope, ticket) ||
+    (scope.departmentId !== null &&
+      (ticket.departmentId === scope.departmentId ||
+        ticket.project?.departmentId === scope.departmentId))
   );
 }
 
@@ -96,6 +107,19 @@ export function ticketScopeWhere(scope: TicketScope): Prisma.TaskWhereInput {
             },
           ]
         : []),
+    ],
+  };
+}
+
+/** The same rule as isTicketVisible, as a database filter. */
+export function ticketVisibleWhere(scope: TicketScope): Prisma.TaskWhereInput {
+  if (scope.everything || !scope.departmentId) return ticketScopeWhere(scope);
+  const departmentId = scope.departmentId;
+  return {
+    OR: [
+      ticketScopeWhere(scope),
+      { departmentId },
+      { project: { is: { departmentId } } },
     ],
   };
 }

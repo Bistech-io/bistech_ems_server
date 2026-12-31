@@ -23,9 +23,11 @@ import { TasksRepository } from './tasks.repository.js';
 import {
   buildTicketScope,
   isTicketInScope,
+  isTicketVisible,
   isWholeProjectInScope,
   PROJECT_SCOPE_SELECT,
   ticketScopeWhere,
+  ticketVisibleWhere,
   type TicketScope,
 } from './ticket-scope.js';
 
@@ -100,6 +102,7 @@ export class TaskGraphService {
         employeeCode: a.employee.employeeCode,
         fullName: `${a.employee.firstName} ${a.employee.lastName}`.trim(),
       })),
+      canView: isTicketVisible(scope, row),
       canEdit: isTicketInScope(scope, row),
     };
   }
@@ -184,7 +187,7 @@ export class TaskGraphService {
     };
   }
 
-  /** The caller's own tickets by status, newest change first. */
+  /** The tickets of the caller's department and the rest of their scope, newest change first. */
   async getKanban(caller: AuthenticatedUser, query: KanbanQueryDto) {
     if (!hasPermission(caller, 'task.read')) {
       throw new ForbiddenException({
@@ -199,7 +202,7 @@ export class TaskGraphService {
       ...(query.projectId ? { projectId: query.projectId } : {}),
       ...(query.departmentId ? { departmentId: query.departmentId } : {}),
       AND: [
-        ticketScopeWhere(scope),
+        ticketVisibleWhere(scope),
         ...(query.mine === 'true'
           ? [
               {
