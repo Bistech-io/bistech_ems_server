@@ -59,8 +59,9 @@ Implicit for any authenticated user: own notifications, own profile (`/me/profil
 | org | Everything in the caller's organization |
 
 - Out-of-scope record: **404 NOT_FOUND**, never 403.
-- Board-only task view: title, status, assignee names, due date, project, phase, department, % done and dependency links. Description, checklist, comments and submission text hidden. With `task.board.org` it covers the whole organization; opening the full ticket outside scope still returns 404.
+- Board-only task view: title, status, assignee names, due date, project, phase, department, % done and dependency links. Description, checklist, comments and submission text hidden. With `task.board.org` it covers the whole organization; opening the full ticket of another department still returns 404, unless it is in the caller's scope.
 - Project scope: a **whole project** is in scope for Super Admin, the head of its owning department and the person who created it. They can change all its tickets, also those done by another department. Everyone else can change only the project's tickets that are in their own scope.
+- Department reading: everyone can **read** every ticket of their own department, and every ticket of the projects it owns: on Kanban, and with its description, checklist and comments. Reading does not put a ticket in scope. Changing, moving, assigning, commenting and the project JSON still need the ticket in scope. Submissions and review notes stay with the people in scope.
 - Organization id comes from the session only.
 
 ### Rules no role can override
@@ -150,7 +151,7 @@ Submission and review:
 2. Reviewer (Dept Head of the department, or Super Admin) gets a notification and uses `GET /task-submissions?reviewStatus=pending`.
 3. Review in one transaction: `UPDATE submission WHERE review_status = 'pending'` (0 rows: 409 `ALREADY_REVIEWED`), set assignment status, append event, notify assignee. Own submission: 422 `SELF_REVIEW_NOT_ALLOWED`.
 4. Assignee sees review status, reviewer, time, note; after changes_requested edits and resubmits.
-5. Status and comment endpoints limited to people who can act on the task (assignee, creator, reviewers in scope). Board viewers see status only.
+5. Changing the status and posting comments are limited to people with the ticket in scope. The ticket's department can read the comments. Board viewers from other departments see status only.
 A team task is complete when every non-cancelled assignment is `done`; detail returns `progress {done, total}`.
 
 ### 2.9 Issues and suggestions
@@ -354,17 +355,17 @@ No `DELETE /employees/{id}`.
 | GET | /tasks/board/team | task.board.team | teamId; reduced cards |
 | GET | /tasks/board/department | task.board.department | reduced cards; Dept Head/Super Admin may pass departmentId |
 | GET | /tasks/graph | task.board.org | projects, phases, board-only tickets, links, positions; filter departmentId, projectId |
-| GET | /tasks/kanban | task.read | tickets in scope by status |
+| GET | /tasks/kanban | task.read | tickets in scope and of the caller's department, by status; `canEdit` marks those in scope |
 | PUT | /tasks/graph/positions | ticket in scope | save or clear moved cards |
 | PATCH | /tasks/{id}/status | ticket in scope | any status except cancelled; returns waitingFor |
 | POST | /tasks/{id}/assign | ticket in scope | add one person |
 | DELETE | /tasks/{id}/assignees/{employeeId} | ticket in scope | remove one person |
 | POST | /tasks/{id}/dependencies | waiting ticket in scope | blockerId; DEPENDENCY_LOOP |
 | DELETE | /tasks/{id}/dependencies/{blockerId} | waiting ticket in scope | |
-| GET | /tasks/{id} | task.read | with progress |
+| GET | /tasks/{id} | task.read | with progress; in scope or own department |
 | PATCH | /tasks/{id} | task.manage or creator | requiresReview only before any submission |
 | POST | /tasks/{id}/cancel | task.manage or creator | reason required |
-| GET, POST | /tasks/{id}/comments | task.comment or task.work | cursor; hidden from board-only |
+| GET, POST | /tasks/{id}/comments | task.comment or task.work | cursor; read: in scope or own department; post: in scope |
 | GET | /task-assignments/{id} | task.work or task.read | |
 | PATCH | /task-assignments/{id}/status | task.work | one person's part; same free moves as 2.8 |
 | POST | /task-assignments/{id}/submissions | task.work | Idempotency-Key |
@@ -561,7 +562,7 @@ task assigned, submitted, reviewed, commented, cancelled, status changed by some
 | T-14 | Route-table scan: all routes declare permission or public | CI |
 | T-15 | Permission matrix: each permission x role | Authorization |
 | T-16 | Employee requesting another's profile/attendance/assignment/comments gets 404; no list leakage | Authorization |
-| T-17 | Dept Head cross-department gets 404; board-only viewers cannot open comments/submissions | Authorization |
+| T-17 | Dept Head cross-department gets 404; board-only viewers cannot open comments/submissions; a teammate reads comments but cannot post | Authorization |
 | T-18 | Self-review through the review endpoint gives 422; DB check rejects direct write; direct move to done by the assignee is allowed and logged | API, DB |
 | T-19 | Role/HR/head/last-Super-Admin/system-role rules rejected with right codes | API |
 | T-20 | Org A cannot list/read/modify/export B; cross-tenant FK insert fails | Authorization, DB |
@@ -596,7 +597,7 @@ task assigned, submitted, reviewed, commented, cancelled, status changed by some
 | T-49 | Dashboard figures against fixed fixture per scope incl. boundaries and derived absence | Integration |
 | T-50 | Deactivation with open assignments and sessions | Workflow |
 | T-51 | Email/worker failures; job crash and rerun; no duplicate notifications | Integration |
-| T-52 | Graph shows every ticket to every role, with no description, comment or submission text outside scope | Authorization |
+| T-52 | Graph shows every ticket to every role, with no description, comment or submission text; `canView` and `canEdit` follow section 1 | Authorization |
 | T-53 | Self-link, duplicate, direct and long loops refused; two links made at once cannot form a loop | API, Integration |
 | T-54 | Import: 500 tickets saved; one bad ticket saves nothing; all problems listed | Integration |
 | T-55 | Replace: new, changed and deleted match the preview; ticket outside scope refused; PROJECT_CHANGED without force | Integration, Authorization |

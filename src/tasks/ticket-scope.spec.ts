@@ -1,6 +1,12 @@
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { computePercentDone } from './task-percent.util.js';
-import { buildTicketScope, isTicketInScope, isWholeProjectInScope } from './ticket-scope.js';
+import {
+  buildTicketScope,
+  isTicketInScope,
+  isTicketVisible,
+  isWholeProjectInScope,
+  ticketVisibleWhere,
+} from './ticket-scope.js';
 
 const caller = (roles: string[], permissions?: Record<string, string>): AuthenticatedUser => ({
   userId: 'me',
@@ -43,6 +49,35 @@ describe('ticket scope', () => {
     expect(isTicketInScope(scope, ticket({ project }))).toBe(true);
     expect(isWholeProjectInScope(scope, project)).toBe(true);
     expect(isWholeProjectInScope(scope, { ...project, departmentId: 'dept-b' })).toBe(false);
+  });
+
+  it('shows an employee every ticket of their department without letting them change it', () => {
+    const scope = buildTicketScope(caller(['employee']), context);
+    const teammates = ticket({ departmentId: 'dept-a' });
+    expect(isTicketVisible(scope, teammates)).toBe(true);
+    expect(isTicketInScope(scope, teammates)).toBe(false);
+    // Work of another department inside a project of theirs
+    const project = { createdBy: 'someone', departmentId: 'dept-a' };
+    expect(isTicketVisible(scope, ticket({ project }))).toBe(true);
+    expect(isTicketInScope(scope, ticket({ project }))).toBe(false);
+    expect(isTicketVisible(scope, ticket())).toBe(false);
+    expect(ticketVisibleWhere(scope).OR).toEqual(
+      expect.arrayContaining([
+        { departmentId: 'dept-a' },
+        { project: { is: { departmentId: 'dept-a' } } },
+      ]),
+    );
+  });
+
+  it('shows a person without a department only what is in their scope', () => {
+    const scope = buildTicketScope(caller(['employee']), {
+      employeeId: null,
+      departmentId: null,
+      headedDepartmentIds: [],
+    });
+    expect(isTicketVisible(scope, ticket())).toBe(false);
+    expect(isTicketVisible(scope, ticket({ createdBy: 'me' }))).toBe(true);
+    expect(JSON.stringify(ticketVisibleWhere(scope))).not.toContain('departmentId');
   });
 
   it('does not widen the scope for org-wide task.assign or task.read', () => {

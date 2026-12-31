@@ -174,37 +174,43 @@ describe('TasksWorkflowService', () => {
     expect(auditCreate).toHaveBeenCalled();
   });
 
-  it('hides task comments from board-only viewers with 404 NOT_FOUND (T-17)', async () => {
-    const prisma = {
-      task: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: TASK_ID,
-          departmentId: DEPT_ID,
-          createdBy: ADMIN_USER_ID,
-          assignments: [
-            {
-              employeeId: 'another-emp-id',
-              employee: { userId: 'another-user-id' },
-            },
-          ],
+  it.each([
+    ['another department', 'other-dept', false],
+    ['the same department', DEPT_ID, true],
+  ])(
+    'lets someone from %s read comments only if it is their department, and never post (T-17)',
+    async (_who, departmentId, mayRead) => {
+      const prisma = {
+        task: {
+          findUnique: vi.fn().mockResolvedValue({
+            id: TASK_ID,
+            departmentId: DEPT_ID,
+            createdBy: ADMIN_USER_ID,
+            assignments: [
+              { employeeId: 'another-emp-id', employee: { userId: 'another-user-id' } },
+            ],
+          }),
+        },
+        taskComment: { findMany: vi.fn().mockResolvedValue([]) },
+      } as unknown as PrismaService;
+      const repo = {
+        findCallerEmployeeContext: vi.fn().mockResolvedValue({
+          employeeId: EMP_ID,
+          departmentId,
+          isActive: true,
+          headedDepartmentIds: [],
         }),
-      },
-    } as unknown as PrismaService;
-    const repo = {
-      findCallerEmployeeContext: vi.fn().mockResolvedValue({
-        employeeId: EMP_ID,
-        departmentId: DEPT_ID,
-        isActive: true,
-        headedDepartmentIds: [],
-      }),
-    } as unknown as TasksRepository;
+      } as unknown as TasksRepository;
+      const service = new TasksWorkflowService(prisma, repo);
 
-    const service = new TasksWorkflowService(prisma, repo);
-
-    await expect(
-      service.listComments(TASK_ID, EMPLOYEE_CALLER, { limit: 20 }),
-    ).rejects.toThrow(NotFoundException);
-  });
+      const read = service.listComments(TASK_ID, EMPLOYEE_CALLER, { limit: 20 });
+      if (mayRead) await expect(read).resolves.toMatchObject({ items: [] });
+      else await expect(read).rejects.toThrow(NotFoundException);
+      await expect(
+        service.createComment(TASK_ID, { body: 'Hello' }, EMPLOYEE_CALLER),
+      ).rejects.toThrow(NotFoundException);
+    },
+  );
 
   it('allows super_admin to transition assignment status to done with a note', async () => {
     const now = new Date();
