@@ -94,9 +94,11 @@ When a task depends on how the app behaves in production - an error users hit, a
 - **Mandatory Pre-Edit Branch Check:** Before modifying or creating any file for a task, the agent MUST run `git branch --show-current`.
   - If the current branch is `main`, `dev`, or an unrelated branch, stop and create a new branch off the latest `dev` first:
     1. `git switch dev && git pull origin dev`
-    2. `git switch -c siam/<type>/<ticket-id>-<short-kebab-description>` (or `siam/<type>/<short-kebab-description>` if no ticket ID is given)
-  - Only start editing files after `git branch --show-current` confirms you are on the new `siam/feat/*` or `siam/fix/*` branch.
-- **Branch naming:** Always prefix with `siam/`: `siam/<type>/<ticket-id>-<short-kebab-description>`, e.g. `siam/feat/F-041-task-creation`, `siam/feature/<feature_info>`, `siam/fix/F-044-review-race`.
+    2. `git switch -c <owner>/<type>/<ticket-id>-<short-kebab-description>` (or `<owner>/<type>/<short-kebab-description>` if no ticket ID is given)
+  - Only start editing files after `git branch --show-current` confirms you are on the new `<owner>/feat/*` or `<owner>/fix/*` branch.
+- **Branch naming:** Always start with the name of the person who creates the branch: `<owner>/<type>/<ticket-id>-<short-kebab-description>`, e.g. `saadferozee/feat/F-041-task-creation`, `ashik/fix/F-044-review-race`, `siam/feat/<short-kebab-description>`.
+  - `<owner>` is the human the agent is working for, in lowercase, never the agent's own name and never copied from someone else's branch.
+  - If you do not know who that is, check `gh api user --jq .login` and `git config user.name`. If it is still unclear, ask.
 - **Target branch:** All `feat/*` and `fix/*` branches are created from `dev` and must open Pull Requests targeting `dev` (never `main`).
 - One ticket = one branch = one PR. Keep PRs small; split a ticket that is too large (after asking).
 - Sync `dev` into your branch regularly (`git fetch origin && git merge origin/dev`); resolve conflicts without discarding others' changes.
@@ -204,7 +206,7 @@ Agent: agent-1
      - `npm run smoke:api -- --target dev`
      - `npm run smoke:validation -- --target dev`
      - Include authenticated/write sweeps (`--username`, `--password`) whenever changes affect auth, RBAC, workflows, or data mutations.
-  4. **Hard Gate:** If any check fails, do NOT merge `dev -> main`. Fix on a `siam/*` branch -> `dev`, re-verify all checks, and only then promote `dev -> main` (with human approval).
+  4. **Hard Gate:** If any check fails, do NOT merge `dev -> main`. Fix on a `<owner>/fix/*` branch -> `dev`, re-verify all checks, and only then promote `dev -> main` (with human approval).
   5. **Post-Promotion Check:** After merging/pushing `dev -> main` and deployment finishes, verify live production endpoints:
      - `npm run smoke:api -- --target prod`
      - `npm run smoke:validation -- --target prod`
