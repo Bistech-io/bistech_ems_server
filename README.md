@@ -1,31 +1,33 @@
-<p align="center"><img src=".github/readme/hero.webp" width="100%" alt="The part nobody sees. The server behind BisTech EMS."></p>
+<p align="center"><img src=".github/readme/hero.webp" width="100%" alt="The server behind BisTech EMS. Secure API for attendance, projects and people."></p>
 
-<p align="center"><b>It keeps the hours, the tickets and the secrets.</b><br>
-NestJS, Prisma and PostgreSQL. Looking for the app itself? <a href="https://github.com/Bistech-io/bistech_ems">It's over here</a>.</p>
+<p align="center"><b>The API of the BisTech Employee Management System.</b><br>
+NestJS, Prisma and PostgreSQL. The web client is maintained in <a href="https://github.com/Bistech-io/bistech_ems">bistech_ems</a>.</p>
 
-## What it takes care of
+## Capabilities
 
-- **Who you are.** Login with HttpOnly cookies, Argon2id passwords, refresh tokens that rotate, lockout after wrong tries, and a one-time code to reset a password.
-- **What you may see.** Roles and scoped permissions. Ask for a private record that isn't yours and the answer is `404`, as if it never existed.
-- **When you came.** Check-in and check-out in the office's own timezone, with late minutes, weekends and an optional list of office IP addresses.
-- **What you're doing.** Projects, phases, tickets that wait for each other, checklists, comments, reviews, handover and history.
-- **What's for lunch.** One food menu per day. Past menus are cleared when the next one is announced.
-- **Who should know.** Notifications, reminders and a daily email digest for those who want one.
+| Area | Description |
+|---|---|
+| **Authentication** | HttpOnly cookies, Argon2id password hashing, rotating refresh tokens, account lockout and password reset by one-time code |
+| **Authorization** | Roles and scoped permissions. Requests for private records outside a caller's scope return `404` |
+| **Attendance** | Check-in and check-out in the organization's timezone, late calculation, weekends and an optional office IP list |
+| **Projects** | Projects, phases, tickets with dependencies, checklists, comments, reviews, handover and history |
+| **Food menu** | One menu per day. Past menus are removed when a new one is announced |
+| **Notifications** | In-app notifications, reminders and an optional daily email digest |
 
-## Who may touch a ticket
+## Ticket access
 
-| You are | Read | Change |
+| Role | Read | Change |
 |---|---|---|
-| **Employee** | Your department's tickets, and any you're on | The ones you're on or created, and every ticket in a project you created |
-| **Department head** | Your department's tickets | Your department's tickets |
-| **Super Admin** | Everything | Everything |
-| **Guest** | View only | Nothing |
+| **Super Admin** | All tickets | All tickets |
+| **Department Head** | All tickets of the department | All tickets of the department |
+| **Employee** | All tickets of the department, and any assigned to them | Tickets assigned to or created by them, and all tickets of projects they created |
+| **Guest** | View only | None |
 
-Everyone can see the outline of every ticket on the board. The rule lives in one file: [`ticket-scope.ts`](src/tasks/ticket-scope.ts).
+The board shows the outline of every ticket to all users. The rules are defined in one file: [`ticket-scope.ts`](src/tasks/ticket-scope.ts).
 
-## Run it
+## Getting started
 
-You need **Node.js 22** and **PostgreSQL 15** or newer.
+**Requirements:** Node.js 22 and PostgreSQL 15 or newer.
 
 ```bash
 git clone https://github.com/Bistech-io/bistech_ems_server.git
@@ -34,7 +36,7 @@ npm install
 cp .env.example .env
 ```
 
-Fill in the two database addresses and `JWT_SECRET` in `.env`. Then:
+Set the two database addresses and `JWT_SECRET` in `.env`, then run:
 
 ```bash
 npm run prisma:migrate
@@ -42,12 +44,12 @@ npm run seed:dev
 npm run start:dev
 ```
 
-It answers at `http://localhost:4000/api/v1`.
+The API is available at `http://localhost:4000/api/v1`.
 
-> `seed:dev` adds demo accounts, so use it only on your own database.
+> `seed:dev` creates demonstration accounts. Use it only on a local database.
 
 <details>
-<summary><b>Setting up a real one</b></summary>
+<summary><b>Production setup</b></summary>
 <br>
 
 ```bash
@@ -55,9 +57,9 @@ npm run prisma:migrate:deploy
 BOOTSTRAP_ADMIN_EMAIL="admin@yourcompany.com" BOOTSTRAP_ADMIN_PASSWORD="YourStrongPassword#123" npm run seed:prod
 ```
 
-This adds the permissions, the system roles, the organization and the first Super Admin. Set `CRON_SECRET` too, or the daily reminders and digest emails won't be sent.
+This creates the permissions, system roles, organization and first Super Admin. `CRON_SECRET` is also required for daily reminders and digest emails.
 
-After that, migrations run by themselves: a merge to `dev` updates the dev database, and a merge to `main` updates production.
+Later migrations are applied automatically: a merge to `dev` updates the development database, and a merge to `main` updates production.
 
 </details>
 
@@ -65,51 +67,51 @@ After that, migrations run by themselves: a merge to `dev` updates the dev datab
 <summary><b>Commands</b></summary>
 <br>
 
-| Command | What it does |
+| Command | Description |
 |---|---|
-| `npm run start:dev` | Starts the server and restarts it on every change |
-| `npm run build` | Builds it |
-| `npm run start:prod` | Runs the build |
-| `npm run lint` | Checks the code |
-| `npm test` | Runs the tests |
-| `npm run test:e2e` | Runs the end-to-end tests |
-| `npm run prisma:migrate` | Makes and applies a migration on your own database |
-| `npm run prisma:studio` | Opens the database in your browser |
-| `npm run smoke:api -- --target dev` | Checks a live server: `local`, `dev`, `prod` or `web-prod` |
+| `npm run start:dev` | Start the server in watch mode |
+| `npm run build` | Create a production build |
+| `npm run start:prod` | Run the production build |
+| `npm run lint` | Run the linter |
+| `npm test` | Run unit tests |
+| `npm run test:e2e` | Run end-to-end tests |
+| `npm run prisma:migrate` | Create and apply a migration on a local database |
+| `npm run prisma:studio` | Open the database in the browser |
+| `npm run smoke:api -- --target dev` | Check a running server: `local`, `dev`, `prod` or `web-prod` |
 
 </details>
 
 <details>
-<summary><b>The API, folder by folder</b></summary>
+<summary><b>API reference</b></summary>
 <br>
 
-Everything sits under `/api/v1`.
+All routes are under `/api/v1`.
 
-| Path | What's there |
+| Path | Description |
 |---|---|
 | `/auth` | Login, refresh, logout, password reset |
-| `/organization`, `/departments`, `/designations`, `/teams` | How the company is set up |
+| `/organization`, `/departments`, `/designations`, `/teams` | Organization structure |
 | `/users`, `/roles`, `/permissions` | Accounts and access |
 | `/employees` | Directory and profiles |
 | `/attendance` | Check-in, check-out, calendars |
 | `/projects` | Projects, JSON import and export, handover, history |
 | `/tasks`, `/task-assignments`, `/task-submissions` | Board, Kanban, tickets, reviews |
 | `/feedback` | Notices and opinions on the public board |
-| `/food-menus` | Lunch |
-| `/remote-workspace` | Desks, looks, notes and statuses |
+| `/food-menus` | Daily food menu |
+| `/remote-workspace` | Desks, avatars, notes and statuses |
 | `/notifications` | Inbox, preferences and the daily job |
-| `/dashboard` | The numbers on the first page |
+| `/dashboard` | Dashboard summaries |
 
-A good answer is `{ success, message, data, meta }`. A bad one is `{ success: false, error: { code, message }, requestId }`.
+Successful responses use `{ success, message, data, meta }`. Errors use `{ success: false, error: { code, message }, requestId }`.
 
 </details>
 
 <details>
-<summary><b>Where things are</b></summary>
+<summary><b>Project structure</b></summary>
 <br>
 
 ```text
-src/       one folder per part of the API
+src/       one module per API area
 prisma/    the database schema and its migrations
 test/      end-to-end tests
 scripts/   checks for a live server
@@ -119,8 +121,8 @@ docs/      product and technical documents
 
 </details>
 
-## Working on it
+## Contributing
 
-Branch from `dev`, and start the name with your own: `saadferozee/feat/…`, `ashik/fix/…`. Open the pull request to `dev`. Never edit a migration that has already been merged. The full rules are in [AGENTS.md](AGENTS.md), and the thinking behind it all is in [docs](docs).
+Create a branch from `dev` named `<owner>/<type>/<description>`, for example `saadferozee/feat/leave-requests`, and open a pull request to `dev`. Never edit a migration that has already been merged. See [AGENTS.md](AGENTS.md) for the full guidelines and [docs](docs) for the specifications.
 
-<p align="center">Built by the <b>BisTech</b> engineering team</p>
+<p align="center">Maintained by the <b>BisTech</b> engineering team</p>
