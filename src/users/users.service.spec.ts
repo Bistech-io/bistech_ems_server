@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { vi } from 'vitest';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import type { PrismaService } from '../database/prisma.service.js';
@@ -41,6 +41,63 @@ describe('UsersService', () => {
     ).rejects.toThrow(ForbiddenException);
   });
 
+  it('never assigns the guest role to an existing user or as a custom role', async () => {
+    const service = new UsersService({} as unknown as PrismaService);
+
+    await expect(
+      service.updateUserRoles(TARGET_USER_ID, { roles: ['employee', 'guest'] }, SUPER_ADMIN),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.createRole(
+        { name: 'guest', permissions: [{ key: 'role.manage', scope: 'org' }] },
+        SUPER_ADMIN,
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('refuses to give a guest account other roles', async () => {
+    const deleteMany = vi.fn();
+    const prisma = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          user: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: TARGET_USER_ID,
+              userRoles: [{ role: { id: 'r-guest', name: 'guest' } }],
+            }),
+          },
+          userRole: { deleteMany },
+        }),
+      ),
+    } as unknown as PrismaService;
+
+    await expect(
+      new UsersService(prisma).updateUserRoles(
+        TARGET_USER_ID,
+        { roles: ['super_admin'] },
+        SUPER_ADMIN,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+    expect(deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('lists guests only when the guest role is requested', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const service = new UsersService({
+      user: { count: vi.fn().mockResolvedValue(0), findMany },
+    } as unknown as PrismaService);
+
+    await service.listUsers(SUPER_ADMIN, { page: 1, limit: 20 });
+    await service.listUsers(SUPER_ADMIN, { page: 1, limit: 20, role: 'guest' });
+
+    expect(findMany.mock.calls[0][0].where.userRoles).toEqual({
+      some: { role: { name: { not: 'guest' } } },
+    });
+    expect(findMany.mock.calls[1][0].where.userRoles).toEqual({
+      some: { role: { name: 'guest' } },
+    });
+  });
+
   it('protects last active Super Admin (LAST_SUPER_ADMIN 409)', async () => {
     const prisma = {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
@@ -66,6 +123,41 @@ describe('UsersService', () => {
     await expect(
       service.updateUserRoles(TARGET_USER_ID, { roles: ['hr_manager'] }, SUPER_ADMIN),
     ).rejects.toThrow(ConflictException);
+  });
+
+  it.each([
+    { sent: ['employee'], held: ['employee', 'food_announcer'], expected: ['employee', 'food_announcer'] },
+    { sent: ['employee', 'food_announcer'], held: ['employee'], expected: ['employee'] },
+  ])('keeps the Food Announcer role as stored: $held + $sent', async ({ sent, held, expected }) => {
+    const prisma = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          user: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: TARGET_USER_ID,
+              email: 'nadia@bistech.io',
+              displayName: 'Nadia Rahman',
+              accountStatus: 'active',
+              userRoles: held.map((name) => ({ role: { id: name, name } })),
+            }),
+          },
+          role: {
+            findMany: vi.fn(async ({ where }: { where: { name: { in: string[] } } }) =>
+              where.name.in.map((name) => ({ id: name, name })),
+            ),
+          },
+          userRole: { deleteMany: vi.fn(), createMany: vi.fn() },
+          auditLog: { create: vi.fn() },
+        }),
+      ),
+    } as unknown as PrismaService;
+
+    const updated = await new UsersService(prisma).updateUserRoles(
+      TARGET_USER_ID,
+      { roles: sent },
+      SUPER_ADMIN,
+    );
+    expect(updated.roles).toEqual(expected);
   });
 
   it('replaces user roles and writes audit log when Super Admin promotes employee to HR Manager', async () => {

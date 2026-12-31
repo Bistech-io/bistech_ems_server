@@ -7,6 +7,7 @@ export const feedbackCategorySchema = z.enum([
   'tasks',
   'system',
   'workplace',
+  'food',
   'other',
 ]);
 export const feedbackStatusSchema = z.enum(['open', 'in_review', 'resolved', 'closed']);
@@ -19,12 +20,12 @@ export const createFeedbackSchema = z
     subject: z
       .string()
       .trim()
-      .min(5, 'Subject must be at least 5 characters')
+      .min(1, 'Subject is required')
       .max(150, 'Subject cannot exceed 150 characters'),
     body: z
       .string()
       .trim()
-      .min(10, 'Description must be at least 10 characters')
+      .min(1, 'Description is required')
       .max(4000, 'Description cannot exceed 4000 characters'),
     pinExpiresAt: z
       .string()
@@ -34,6 +35,29 @@ export const createFeedbackSchema = z
   })
   .strict()
   .superRefine((data, ctx) => {
+    // Food has its own tables and API (see src/food-menus). The value stays readable, so notices
+    // announced before that change keep working until they expire.
+    if (data.category === 'food') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['category'],
+        message: 'Food is announced from the food menu, not as a board post',
+      });
+    }
+    if (data.subject.length < 5) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['subject'],
+        message: 'Subject must be at least 5 characters',
+      });
+    }
+    if (data.body.length < 10) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['body'],
+        message: 'Description must be at least 10 characters',
+      });
+    }
     if (data.pinExpiresAt) {
       if (!data.isNotice) {
         ctx.addIssue({
@@ -66,6 +90,8 @@ export const listFeedbackQuerySchema = z.object({
   kind: feedbackKindSchema.optional(),
   category: feedbackCategorySchema.optional(),
   status: feedbackStatusSchema.optional(),
+  /** When set, each post includes its first N comments, saving one request per post. */
+  commentsLimit: z.coerce.number().int().min(1).max(50).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });

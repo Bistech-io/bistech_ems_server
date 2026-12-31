@@ -153,12 +153,19 @@ async function main() {
     ['Task assignees (anon)', '/api/v1/tasks/assignees'],
     ['Task submissions (anon)', '/api/v1/task-submissions'],
     ['Feedback list (anon)', '/api/v1/feedback'],
+    ['Food menus (anon)', '/api/v1/food-menus'],
+    ['Notifications list (anon)', '/api/v1/notifications'],
+    ['Notifications unread (anon)', '/api/v1/notifications/unread-count'],
+    ['Notifications prefs (anon)', '/api/v1/notifications/preferences'],
+    ['Notifications cron (anon)', '/api/v1/notifications/cron/dispatch'],
     ['Employee dashboard (anon)', '/api/v1/dashboard/me'],
     ['HR dashboard (anon)', '/api/v1/dashboard/hr'],
     ['Company dashboard (anon)', '/api/v1/dashboard/company'],
     ['Summary dashboard (anon)', '/api/v1/dashboard/summary'],
     ['Organization (anon)', '/api/v1/organization'],
     ['Org settings (anon)', '/api/v1/organization/settings'],
+    ['Remote workspace board (anon)', '/api/v1/remote-workspace/board'],
+    ['Remote workspace avatar (anon)', '/api/v1/remote-workspace/avatar'],
   ];
 
   for (const spec of publicChecks) {
@@ -198,12 +205,15 @@ async function main() {
         ['Task assignees (authed)', '/api/v1/tasks/assignees', expectedAuthStatus],
         ['Task submissions (authed)', '/api/v1/task-submissions', expectedAuthStatus],
         ['Feedback (authed)', '/api/v1/feedback', expectedAuthStatus],
+        ['Food menus (authed)', '/api/v1/food-menus', expectedAuthStatus],
         ['Dashboard /me (authed)', '/api/v1/dashboard/me', expectedAuthStatus],
         ['Dashboard /hr (authed)', '/api/v1/dashboard/hr', expectedAuthStatus],
         ['Dashboard /company (authed)', '/api/v1/dashboard/company', expectedAuthStatus],
         ['Dashboard /summary (authed)', '/api/v1/dashboard/summary', expectedAuthStatus],
         ['Organization (authed)', '/api/v1/organization', expectedAuthStatus],
         ['Org settings (authed)', '/api/v1/organization/settings', expectedAuthStatus],
+        ['Remote workspace board (authed)', '/api/v1/remote-workspace/board', 200],
+        ['Remote workspace avatar (authed)', '/api/v1/remote-workspace/avatar', [200, 404]],
       ];
 
       for (const [name, p, exp] of authRoutes) {

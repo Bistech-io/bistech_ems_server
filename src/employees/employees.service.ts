@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Optional,
   ConflictException,
   NotFoundException,
   ForbiddenException,
@@ -12,7 +13,11 @@ import {
   HistoryEventType,
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
+import { MailService } from '../common/mail/mail.service.js';
+import { runInBackground } from '../common/utils/background.util.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import {
+  GUEST_ROLE_NAME,
   isDepartmentHeadRole,
   isDepartmentHeadRoleName,
 } from '../auth/role.utils.js';
@@ -24,7 +29,10 @@ import type { AuthenticatedUser } from '../auth/auth.guard.js';
 
 @Injectable()
 export class EmployeesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly mailService: MailService = new MailService(),
+  ) {}
 
   async createEmployee(
     dto: CreateEmployeeDto,
@@ -49,6 +57,13 @@ export class EmployeesService {
       throw new ForbiddenException({
         code: 'FORBIDDEN',
         message: 'Only role administrators can assign extra roles during onboarding',
+      });
+    }
+
+    if (assignedRoles.includes(GUEST_ROLE_NAME)) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'The guest role cannot be assigned to an employee',
       });
     }
 
@@ -299,6 +314,24 @@ export class EmployeesService {
         },
       });
 
+      await NotificationsService.emitNotifications(tx, {
+        organizationId: orgId,
+        events: [
+          {
+            userId: user.id,
+            type: 'employee.welcome',
+            title: `Welcome to BisTech EMS, ${employee.firstName}!`,
+            body: `${department.name} · ${designation.title} (${employeeCode})`,
+            payload: {
+              employeeId: employee.id,
+              employeeCode,
+              href: '/account/profile',
+            },
+            dedupeKey: `employee.welcome:${employee.id}`,
+          },
+        ],
+      });
+
       return {
         id: employee.id,
         employeeCode,
@@ -329,6 +362,19 @@ export class EmployeesService {
         createdAt: employee.createdAt,
       };
     });
+
+    if (typeof this.mailService?.sendWelcomeOnboardingEmail === 'function') {
+      await runInBackground('Welcome email', () =>
+        this.mailService.sendWelcomeOnboardingEmail({
+          to: result.workEmail,
+          recipientName: result.fullName,
+          username: result.user.username,
+          employeeCode: result.employeeCode,
+          departmentName: result.department.name,
+          designationTitle: result.designation.title,
+        }),
+      );
+    }
 
     return result;
   }
@@ -739,6 +785,31 @@ export class EmployeesService {
         });
       }
 
+      if (nextEmploymentStatus === 'inactive' && existing.employmentStatus !== 'inactive') {
+        const txWorkspace = tx as typeof tx & {
+          remoteDesk?: { deleteMany?: (args: unknown) => Promise<{ count: number }> };
+          avatarPreference?: { deleteMany?: (args: unknown) => Promise<{ count: number }> };
+          workspaceMeta?: { upsert?: (args: unknown) => Promise<unknown> };
+        };
+        if (txWorkspace.remoteDesk?.deleteMany) {
+          const deletedDesk = await txWorkspace.remoteDesk.deleteMany({
+            where: { organizationId: orgId, employeeId: id },
+          });
+          if (deletedDesk.count > 0 && txWorkspace.workspaceMeta?.upsert) {
+            await txWorkspace.workspaceMeta.upsert({
+              where: { organizationId: orgId },
+              create: { organizationId: orgId, workspaceVersion: 1 },
+              update: { workspaceVersion: { increment: 1 } },
+            });
+          }
+        }
+        if (txWorkspace.avatarPreference?.deleteMany) {
+          await txWorkspace.avatarPreference.deleteMany({
+            where: { organizationId: orgId, employeeId: id },
+          });
+        }
+      }
+
       const today = new Date();
       if (nextDepartmentId !== existing.departmentId) {
         await tx.employeeEmploymentHistory.create({
@@ -784,6 +855,33 @@ export class EmployeesService {
           },
         },
       });
+
+      const deptChanged = nextDepartmentId !== existing.departmentId;
+      const desigChanged = nextDesignationId !== existing.designationId;
+      if ((deptChanged || desigChanged) && existing.userId !== caller.userId) {
+        const changes: string[] = [];
+        if (deptChanged) changes.push('department');
+        if (desigChanged) changes.push('designation');
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          excludeUserId: caller.userId,
+          events: [
+            {
+              userId: existing.userId,
+              type: 'employee.employment_updated',
+              title: 'Employment assignment updated',
+              body: `HR updated your ${changes.join(' and ')}.`,
+              payload: {
+                employeeId: id,
+                departmentChanged: deptChanged,
+                designationChanged: desigChanged,
+                href: '/account/profile',
+              },
+              dedupeKey: `employee.employment_updated:${id}:${Date.now()}`,
+            },
+          ],
+        });
+      }
     });
 
     return this.getEmployeeById(id, caller);
@@ -807,15 +905,20 @@ export class EmployeesService {
 
     const orgId = caller.organizationId;
 
-    await this.prisma.$transaction(async (tx) => {
+    const statusNotificationTarget = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.employee.findUnique({
         where: { organizationId_id: { organizationId: orgId, id } },
         select: {
           id: true,
           userId: true,
+          workEmail: true,
+          firstName: true,
+          lastName: true,
           user: {
             select: {
               id: true,
+              email: true,
+              displayName: true,
               accountStatus: true,
               userRoles: {
                 include: { role: { select: { name: true } } },
@@ -868,6 +971,23 @@ export class EmployeesService {
             revokedReason: 'admin_revoke',
           },
         });
+
+        const txWorkspace = tx as typeof tx & {
+          remoteDesk?: { deleteMany?: (args: unknown) => Promise<{ count: number }> };
+          workspaceMeta?: { upsert?: (args: unknown) => Promise<unknown> };
+        };
+        if (txWorkspace.remoteDesk?.deleteMany) {
+          const deletedDesk = await txWorkspace.remoteDesk.deleteMany({
+            where: { organizationId: orgId, employeeId: id },
+          });
+          if (deletedDesk.count > 0 && txWorkspace.workspaceMeta?.upsert) {
+            await txWorkspace.workspaceMeta.upsert({
+              where: { organizationId: orgId },
+              create: { organizationId: orgId, workspaceVersion: 1 },
+              update: { workspaceVersion: { increment: 1 } },
+            });
+          }
+        }
       }
 
       await tx.auditLog.create({
@@ -884,7 +1004,50 @@ export class EmployeesService {
           },
         },
       });
+
+      await NotificationsService.emitNotifications(tx, {
+        organizationId: orgId,
+        events: [
+          {
+            userId: existing.userId,
+            type: 'user.account_status_changed',
+            title:
+              nextAccountStatus === 'suspended'
+                ? 'Account status updated: Suspended'
+                : 'Account status updated: Active',
+            body: dto.reason ?? null,
+            payload: {
+              employeeId: id,
+              accountStatus: nextAccountStatus,
+              href: '/account/profile',
+            },
+            dedupeKey: `user.account_status_changed:${existing.userId}:${Date.now()}`,
+          },
+        ],
+      });
+
+      return {
+        email: existing.user.email ?? existing.workEmail,
+        recipientName:
+          existing.user.displayName ??
+          (`${existing.firstName ?? ''} ${existing.lastName ?? ''}`.trim() || null),
+        accountStatus: nextAccountStatus,
+      };
     });
+
+    if (
+      statusNotificationTarget?.email &&
+      typeof this.mailService?.sendAccountStatusChangedEmail === 'function'
+    ) {
+      await runInBackground('Account status email', () =>
+        this.mailService.sendAccountStatusChangedEmail({
+          to: statusNotificationTarget.email,
+          recipientName: statusNotificationTarget.recipientName,
+          accountStatus: statusNotificationTarget.accountStatus,
+          reason: dto.reason ?? null,
+        }),
+      );
+    }
 
     return this.getEmployeeById(id, caller);
   }

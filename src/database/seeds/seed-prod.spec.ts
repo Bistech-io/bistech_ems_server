@@ -83,7 +83,7 @@ describe('Production Seed Config & Guardrails', () => {
     });
 
     expect(result.adminCreated).toBe(false);
-    expect(result.permissionsCount).toBe(32);
+    expect(result.permissionsCount).toBe(34);
     expect(result.rolesCount).toBe(4);
     expect(mockPrisma.user.create).not.toHaveBeenCalled();
     expect(mockPrisma.userRole.create).not.toHaveBeenCalled();

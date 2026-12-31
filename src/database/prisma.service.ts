@@ -2,6 +2,7 @@ import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
+import { buildPoolConfig } from './pool.config.js';
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
@@ -18,7 +19,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
     const connectionString =
       configuredUrl || 'postgresql://ems_app:postgres@localhost:5432/ems?schema=public';
-    const pool = new Pool({ connectionString });
+    const pool = new Pool(buildPoolConfig(connectionString));
     const adapter = new PrismaPg(pool);
     super({ adapter });
     this.pool = pool;

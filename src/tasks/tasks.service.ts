@@ -5,11 +5,13 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import { isDepartmentHeadRole } from '../auth/role.utils.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import type {
   AssignTaskDto,
   CancelTaskDto,
@@ -26,6 +28,15 @@ import type {
 } from './dto/task-board.dto.js';
 import { TasksRepository } from './tasks.repository.js';
 import { computeSubTaskProgress } from './sub-task-progress.util.js';
+import { cancelHandover, checkProjectFinished } from './project-finish.js';
+import { assertNoTaskLoop, lockTaskLinks } from './task-links.js';
+import {
+  buildTicketScope,
+  isTicketInScope,
+  isWholeProjectInScope,
+  PROJECT_SCOPE_SELECT,
+  ticketScopeWhere,
+} from './ticket-scope.js';
 
 @Injectable()
 export class TasksService {
@@ -91,7 +102,8 @@ export class TasksService {
     return undefined;
   }
 
-  private async deleteTasksInTransaction(
+  /** Deletes tickets with everything that hangs on them. */
+  async deleteTasksInTransaction(
     tx: any,
     orgId: string,
     taskIds: string[],
@@ -126,6 +138,109 @@ export class TasksService {
     await tx.task.deleteMany({
       where: { organizationId: orgId, id: { in: taskIds } },
     });
+  }
+
+  /** The phase, its project and the department of a new ticket (FSD 2.7). */
+  private async resolveProjectTarget(
+    phaseId: string,
+    departmentId: string | undefined,
+    caller: AuthenticatedUser,
+    callerCtx: Awaited<ReturnType<TasksRepository['findCallerEmployeeContext']>>,
+  ) {
+    const organizationId = caller.organizationId;
+    const scope = buildTicketScope(caller, callerCtx);
+    const phase = await this.prisma.projectPhase.findFirst({
+      where: { organizationId, id: phaseId },
+      select: { project: { select: { ...PROJECT_SCOPE_SELECT, id: true, key: true } } },
+    });
+    const project = phase?.project;
+    // Anyone with the project, or one of its tickets, in scope can add to it.
+    const allowed =
+      project &&
+      (isWholeProjectInScope(scope, project) ||
+        (await this.prisma.task.count({
+          where: {
+            organizationId,
+            projectId: project.id,
+            status: 'active',
+            AND: [ticketScopeWhere(scope)],
+          },
+        })) > 0);
+    if (!allowed) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'Project phase not found' });
+    }
+    if (departmentId) {
+      const department = await this.prisma.department.findFirst({
+        where: { organizationId, id: departmentId, archivedAt: null },
+        select: { id: true },
+      });
+      if (!department) {
+        throw new NotFoundException({ code: 'NOT_FOUND', message: 'Department not found' });
+      }
+    }
+    return {
+      phaseId,
+      projectId: project.id,
+      key: project.key,
+      departmentId: departmentId ?? project.departmentId,
+    };
+  }
+
+  /** KEY-1, KEY-2, ... The project row is locked, so two new tickets never get the same one. */
+  private async nextTicketRef(
+    tx: Prisma.TransactionClient,
+    organizationId: string,
+    target: { projectId: string; key: string },
+  ): Promise<string> {
+    const locked = await tx.$queryRaw<unknown[]>`
+      SELECT id FROM projects
+      WHERE id = ${target.projectId}::uuid AND organization_id = ${organizationId}::uuid
+      FOR UPDATE`;
+    if (locked.length === 0) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'Project phase not found' });
+    }
+    const rows = await tx.$queryRaw<Array<{ next: number }>>`
+      SELECT (COALESCE(MAX(substring(ref FROM '-([0-9]{1,8})$')::int), 0) + 1)::int AS next
+      FROM tasks
+      WHERE organization_id = ${organizationId}::uuid AND project_id = ${target.projectId}::uuid`;
+    return `${target.key}-${rows[0].next}`;
+  }
+
+  /** Links a new ticket. Tickets that will wait for it are changed, so they must be in scope. */
+  private async linkNewTask(
+    tx: Prisma.TransactionClient,
+    taskId: string,
+    dto: CreateTaskDto,
+    caller: AuthenticatedUser,
+    callerCtx: Awaited<ReturnType<TasksRepository['findCallerEmployeeContext']>>,
+  ): Promise<void> {
+    const organizationId = caller.organizationId;
+    const dependsOn = [...new Set(dto.dependsOn ?? [])];
+    const blocks = [...new Set(dto.blocks ?? [])];
+
+    const [blockers, waiting] = await Promise.all([
+      tx.task.count({ where: { organizationId, status: 'active', id: { in: dependsOn } } }),
+      tx.task.count({
+        where: {
+          organizationId,
+          status: 'active',
+          id: { in: blocks },
+          AND: [ticketScopeWhere(buildTicketScope(caller, callerCtx))],
+        },
+      }),
+    ]);
+    if (blockers !== dependsOn.length || waiting !== blocks.length) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'A linked ticket was not found' });
+    }
+    for (const [blockerTaskId, blockedTaskId] of [
+      ...dependsOn.map((id) => [id, taskId]),
+      ...blocks.map((id) => [taskId, id]),
+    ]) {
+      await assertNoTaskLoop(tx, organizationId, blockerTaskId, blockedTaskId);
+      await tx.taskDependency.create({
+        data: { organizationId, blockerTaskId, blockedTaskId, createdBy: caller.userId },
+      });
+    }
   }
 
   async createTask(
@@ -168,6 +283,10 @@ export class TasksService {
     }
 
     const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
+
+    const target = dto.phaseId
+      ? await this.resolveProjectTarget(dto.phaseId, dto.departmentId, caller, callerCtx)
+      : null;
 
     let departmentId: string;
     let teamId: string | null = null;
@@ -241,6 +360,10 @@ export class TasksService {
         const emp = empById.get(id)!;
         return { employeeId: emp.id, userId: emp.userId };
       });
+    } else if (dto.assignmentType === 'unassigned') {
+      // The schema allows this only together with a phase.
+      departmentId = target!.departmentId;
+      requiresReview = dto.requiresReview ?? true;
     } else {
       if (!isSuperAdmin && !isDeptHead) {
         throw new ForbiddenException({
@@ -298,7 +421,20 @@ export class TasksService {
       }));
     }
 
+    if (target) departmentId = target.departmentId;
+
     const createdTask = await this.prisma.$transaction(async (tx) => {
+      // Locks go links, tickets, project everywhere, so two changes cannot deadlock.
+      const linked = [...(dto.dependsOn ?? []), ...(dto.blocks ?? [])];
+      if (linked.length > 0) {
+        await lockTaskLinks(tx, orgId);
+        await tx.$queryRaw`
+          SELECT id FROM tasks
+          WHERE organization_id = ${orgId}::uuid AND id = ANY(${linked}::uuid[])
+          ORDER BY id
+          FOR KEY SHARE`;
+      }
+      const ref = target ? await this.nextTicketRef(tx, orgId, target) : null;
       const task = await tx.task.create({
         data: {
           organizationId: orgId,
@@ -312,118 +448,117 @@ export class TasksService {
           requiresReview,
           status: 'active',
           createdBy: caller.userId,
+          ...(target ? { projectId: target.projectId, phaseId: target.phaseId, ref } : {}),
         },
         include: {
           department: { select: { id: true, name: true } },
           team: { select: { id: true, name: true } },
         },
       });
+      if (target) await cancelHandover(tx, orgId, target.projectId);
+      if (linked.length > 0) {
+        await this.linkNewTask(tx, task.id, dto, caller, callerCtx);
+      }
 
-      const createdAssignments: Array<{
-        id: string;
-        status: string;
-        employee: { id: string; employeeCode: string; fullName: string };
-      }> = [];
+      const assignmentRows = await tx.taskAssignment.createManyAndReturn({
+        data: assignees.map((assignee) => ({
+          organizationId: orgId,
+          taskId: task.id,
+          employeeId: assignee.employeeId,
+          status: 'todo' as const,
+        })),
+        select: {
+          id: true,
+          status: true,
+          employeeId: true,
+          employee: {
+            select: {
+              id: true,
+              employeeCode: true,
+              firstName: true,
+              lastName: true,
+            },
+          },
+        },
+      });
+      const assignmentByEmployee = new Map(assignmentRows.map((row) => [row.employeeId, row]));
 
-      for (const assignee of assignees) {
-        const assignment = await tx.taskAssignment.create({
-          data: {
-            organizationId: orgId,
+      const createdAssignments = assignees.map(({ employeeId }) => {
+        const row = assignmentByEmployee.get(employeeId)!;
+        return {
+          id: row.id,
+          status: row.status,
+          employee: {
+            id: employeeId,
+            employeeCode: row.employee.employeeCode,
+            fullName: `${row.employee.firstName} ${row.employee.lastName}`.trim(),
+          },
+        };
+      });
+
+      await tx.taskStatusEvent.createMany({
+        data: [
+          ...createdAssignments.map((assignment) => ({ assignmentId: assignment.id })),
+          ...(createdAssignments.length === 0 ? [{ taskId: task.id }] : []),
+        ].map((eventTarget) => ({
+          organizationId: orgId,
+          ...eventTarget,
+          fromStatus: null,
+          toStatus: 'todo' as const,
+          actorUserId: caller.userId,
+        })),
+      });
+
+      // The task id is brand new, so these dedupe keys cannot exist yet and one insert is enough.
+      await NotificationsService.emitNotifications(tx, {
+        organizationId: orgId,
+        excludeUserId: caller.userId,
+        events: assignees.map((assignee) => ({
+          userId: assignee.userId,
+          type: 'task.assigned',
+          title: `New task assigned: ${task.title}`,
+          body: `Priority: ${task.priority}`,
+          payload: {
             taskId: task.id,
-            employeeId: assignee.employeeId,
-            status: 'todo',
+            assignmentId: assignmentByEmployee.get(assignee.employeeId)!.id,
+            href: `/tasks?taskId=${task.id}`,
           },
-          include: {
-            employee: {
-              select: {
-                id: true,
-                employeeCode: true,
-                firstName: true,
-                lastName: true,
-              },
-            },
-          },
-        });
+          dedupeKey: `task.assigned:${task.id}:${assignee.userId}`,
+        })),
+      });
 
-        createdAssignments.push({
-          id: assignment.id,
-          status: assignment.status ?? 'todo',
-          employee: assignment.employee
-            ? {
-                id: assignment.employee.id,
-                employeeCode: assignment.employee.employeeCode,
-                fullName: `${assignment.employee.firstName} ${assignment.employee.lastName}`.trim(),
-              }
-            : {
-                id: assignee.employeeId,
-                employeeCode: '',
-                fullName: '',
-              },
-        });
-
-        await tx.taskStatusEvent.create({
-          data: {
-            organizationId: orgId,
-            assignmentId: assignment.id,
-            fromStatus: null,
-            toStatus: 'todo',
-            actorUserId: caller.userId,
-          },
-        });
-
-        if (assignee.userId !== caller.userId) {
-          await tx.notification.create({
-            data: {
-              organizationId: orgId,
-              userId: assignee.userId,
-              type: 'task.assigned',
-              title: `New task assigned: ${task.title}`,
-              body: `Priority: ${task.priority}`,
-              payload: { taskId: task.id, assignmentId: assignment.id },
-              dedupeKey: `task.assigned:${task.id}:${assignee.userId}`,
-            },
-          });
-        }
-      }
-
-      const createdSubTasks: Array<{
-        id: string;
-        taskId: string;
-        title: string;
-        description: string | null;
-        status: string;
-        completedAt: string | null;
-        createdAt: string;
-        updatedAt: string;
-      }> = [];
-
-      if (dto.subTasks && dto.subTasks.length > 0) {
-        const now = new Date();
-        for (const sub of dto.subTasks) {
-          const status = sub.status ?? 'PENDING';
-          const createdSub = await tx.subTask.create({
-            data: {
-              organizationId: orgId,
-              taskId: task.id,
-              createdBy: caller.userId,
-              title: sub.title,
-              description: sub.description ?? null,
-              status,
-              completedAt: status === 'COMPLETED' ? now : null,
-            },
-          });
-          createdSubTasks.push({
-            id: createdSub.id,
-            taskId: createdSub.taskId,
-            title: createdSub.title,
-            description: createdSub.description,
-            status: createdSub.status,
-            completedAt: createdSub.completedAt ? createdSub.completedAt.toISOString() : null,
-            createdAt: createdSub.createdAt.toISOString(),
-            updatedAt: createdSub.updatedAt.toISOString(),
-          });
-        }
-      }
+      // Sub-tasks are listed by creation time, so each row gets its own millisecond to keep
+      // the order the user entered them in.
+      const subTaskBase = Date.now();
+      const subTaskRows = dto.subTasks?.length
+        ? await tx.subTask.createManyAndReturn({
+            data: dto.subTasks.map((sub, index) => {
+              const status = sub.status ?? 'PENDING';
+              return {
+                organizationId: orgId,
+                taskId: task.id,
+                createdBy: caller.userId,
+                title: sub.title,
+                description: sub.description ?? null,
+                status,
+                completedAt: status === 'COMPLETED' ? new Date(subTaskBase) : null,
+                createdAt: new Date(subTaskBase + index),
+              };
+            }),
+          })
+        : [];
+      const createdSubTasks = subTaskRows
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .map((sub) => ({
+          id: sub.id,
+          taskId: sub.taskId,
+          title: sub.title,
+          description: sub.description,
+          status: sub.status,
+          completedAt: sub.completedAt ? sub.completedAt.toISOString() : null,
+          createdAt: sub.createdAt.toISOString(),
+          updatedAt: sub.updatedAt.toISOString(),
+        }));
 
       await tx.auditLog.create({
         data: {
@@ -451,6 +586,9 @@ export class TasksService {
         assignmentType: task.assignmentType,
         requiresReview: task.requiresReview,
         status: task.status,
+        ref,
+        projectId: target?.projectId ?? null,
+        phaseId: target?.phaseId ?? null,
         department: task.department,
         team: task.team,
         progress: { done: 0, total: assignees.length },
@@ -500,7 +638,10 @@ export class TasksService {
     const isDeptHead =
       isDepartmentHeadRole(caller.roles) ||
       (!isSuperAdmin && hasPermission(caller, 'task.read', 'department'));
-    const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
+    // Org-wide callers are not filtered by department, so their employee context is not needed.
+    const callerCtx = isSuperAdmin
+      ? { employeeId: null, departmentId: null, headedDepartmentIds: [] as string[] }
+      : await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
 
     const where: Record<string, unknown> = {
       organizationId: orgId,
@@ -523,6 +664,12 @@ export class TasksService {
             : []),
         ];
       }
+    }
+
+    if (!isSuperAdmin) {
+      // Also every ticket of the projects the caller created or whose department they head.
+      const projectScope = ticketScopeWhere(buildTicketScope(caller, callerCtx)).OR ?? [];
+      where.OR = [...(where.OR as unknown[]), ...projectScope];
     }
 
     if (query.status) where.status = query.status;
@@ -629,36 +776,51 @@ export class TasksService {
     const isDeptHead =
       isDepartmentHeadRole(caller.roles) ||
       (!isSuperAdmin && hasPermission(caller, 'task.read', 'department'));
-    const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
-
-    const task = await this.prisma.task.findUnique({
-      where: {
-        organizationId_id: { organizationId: orgId, id: taskId },
-      },
-      include: {
-        department: { select: { id: true, name: true } },
-        team: { select: { id: true, name: true } },
-        creator: { select: { id: true, displayName: true, email: true } },
-        assignments: {
-          include: {
-            employee: {
-              select: {
-                id: true,
-                employeeCode: true,
-                firstName: true,
-                lastName: true,
+    const [callerCtx, task] = await Promise.all([
+      this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId),
+      this.prisma.task.findUnique({
+        where: {
+          organizationId_id: { organizationId: orgId, id: taskId },
+        },
+        include: {
+          department: { select: { id: true, name: true } },
+          team: { select: { id: true, name: true } },
+          creator: { select: { id: true, displayName: true, email: true } },
+          project: {
+            select: { ...PROJECT_SCOPE_SELECT, id: true, key: true, name: true },
+          },
+          phase: { select: { id: true, name: true } },
+          waitsFor: {
+            select: {
+              blocker: { select: { id: true, ref: true, title: true, workflowStatus: true } },
+            },
+          },
+          blocks: {
+            select: {
+              blocked: { select: { id: true, ref: true, title: true, workflowStatus: true } },
+            },
+          },
+          assignments: {
+            include: {
+              employee: {
+                select: {
+                  id: true,
+                  employeeCode: true,
+                  firstName: true,
+                  lastName: true,
+                },
               },
             },
           },
-        },
-        subTasks: {
-          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          include: {
-            creator: { select: { id: true, displayName: true, email: true } },
+          subTasks: {
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            include: {
+              creator: { select: { id: true, displayName: true, email: true } },
+            },
           },
         },
-      },
-    });
+      }),
+    ]);
 
     if (!task) {
       throw new NotFoundException({
@@ -672,7 +834,8 @@ export class TasksService {
       callerCtx.employeeId !== null &&
       task.assignments.some((a) => a.employeeId === callerCtx.employeeId);
     const isManagedHead =
-      isDeptHead && callerCtx.headedDepartmentIds.includes(task.departmentId);
+      (isDeptHead && callerCtx.headedDepartmentIds.includes(task.departmentId)) ||
+      isWholeProjectInScope(buildTicketScope(caller, callerCtx), task.project);
 
     if (!isSuperAdmin && !isManagedHead && !isCreator && !isAssignee) {
       throw new NotFoundException({
@@ -692,6 +855,14 @@ export class TasksService {
       assignmentType: task.assignmentType,
       requiresReview: task.requiresReview,
       status: task.status,
+      ref: task.ref ?? null,
+      workflowStatus: task.workflowStatus,
+      project: task.project
+        ? { id: task.project.id, key: task.project.key, name: task.project.name }
+        : null,
+      phase: task.phase ?? null,
+      waitsFor: (task.waitsFor ?? []).map((d) => d.blocker),
+      blocks: (task.blocks ?? []).map((d) => d.blocked),
       cancelledAt: task.cancelledAt ? task.cancelledAt.toISOString() : null,
       cancelReason: task.cancelReason,
       department: task.department,
@@ -740,9 +911,11 @@ export class TasksService {
             select: {
               id: true,
               status: true,
+              employee: { select: { userId: true } },
               _count: { select: { submissions: true } },
             },
           },
+          project: { select: PROJECT_SCOPE_SELECT },
         },
       });
 
@@ -756,7 +929,8 @@ export class TasksService {
       const canManage =
         isSuperAdmin ||
         task.createdBy === caller.userId ||
-        (isDeptHead && callerCtx.headedDepartmentIds.includes(task.departmentId));
+        (isDeptHead && callerCtx.headedDepartmentIds.includes(task.departmentId)) ||
+        isWholeProjectInScope(buildTicketScope(caller, callerCtx), task.project);
 
       if (!canManage) {
         throw new ForbiddenException({
@@ -814,6 +988,40 @@ export class TasksService {
         },
       });
 
+      const significantUpdate =
+        dto.title !== undefined ||
+        dto.priority !== undefined ||
+        dto.dueDate !== undefined;
+
+      if (significantUpdate) {
+        const timestampKey = Date.now();
+        const events = task.assignments
+          .filter(
+            (a) =>
+              a.status !== 'done' &&
+              a.status !== 'cancelled' &&
+              Boolean(a.employee?.userId),
+          )
+          .map((a) => ({
+            userId: a.employee!.userId,
+            type: 'task.updated',
+            title: `Task updated: ${updated.title}`,
+            body: `Updated fields: ${Object.keys(updateData).join(', ')}`,
+            payload: {
+              taskId,
+              updatedFields: Object.keys(updateData),
+              href: `/tasks?taskId=${taskId}`,
+            },
+            dedupeKey: `task.updated:${taskId}:${a.employee!.userId}:${timestampKey}`,
+          }));
+
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          excludeUserId: caller.userId,
+          events,
+        });
+      }
+
       return {
         id: updated.id,
         title: updated.title,
@@ -844,8 +1052,13 @@ export class TasksService {
         where: { organizationId_id: { organizationId: orgId, id: taskId } },
         include: {
           assignments: {
-            select: { id: true, status: true },
+            select: {
+              id: true,
+              status: true,
+              employee: { select: { userId: true } },
+            },
           },
+          project: { select: PROJECT_SCOPE_SELECT },
         },
       });
 
@@ -859,7 +1072,8 @@ export class TasksService {
       const canManage =
         isSuperAdmin ||
         task.createdBy === caller.userId ||
-        (isDeptHead && callerCtx.headedDepartmentIds.includes(task.departmentId));
+        (isDeptHead && callerCtx.headedDepartmentIds.includes(task.departmentId)) ||
+        isWholeProjectInScope(buildTicketScope(caller, callerCtx), task.project);
 
       if (!canManage) {
         throw new ForbiddenException({
@@ -923,12 +1137,40 @@ export class TasksService {
         },
       });
 
+      const cancelTargets = openAssignments
+        .filter((a) => Boolean(a.employee?.userId))
+        .map((a) => ({
+          userId: a.employee!.userId,
+          type: 'task.cancelled',
+          title: `Task cancelled: ${task.title}`,
+          body: dto.reason,
+          payload: {
+            taskId,
+            reason: dto.reason,
+            href: `/tasks?taskId=${taskId}`,
+          },
+          dedupeKey: `task.cancelled:${taskId}:${a.employee!.userId}`,
+          upsert: true,
+        }));
+
+      await NotificationsService.emitNotifications(tx, {
+        organizationId: orgId,
+        excludeUserId: caller.userId,
+        events: cancelTargets,
+      });
+
       return {
         id: updated.id,
         status: updated.status,
         cancelledAt: updated.cancelledAt?.toISOString() ?? now.toISOString(),
         cancelReason: updated.cancelReason,
         cancelledAssignmentsCount: openAssignments.length,
+        projectFinished: await checkProjectFinished(
+          tx,
+          orgId,
+          buildTicketScope(caller, callerCtx),
+          task.projectId,
+        ),
       };
     });
   }
@@ -1060,39 +1302,27 @@ export class TasksService {
   /** Assigns an existing active task to an active employee and returns updated task details. */
   async assignTask(taskId: string, dto: AssignTaskDto, caller: AuthenticatedUser) {
     const orgId = caller.organizationId;
-    const hasOrgAccess =
-      hasPermission(caller, 'task.assign', 'org') ||
-      hasPermission(caller, 'task.manage', 'org') ||
-      hasPermission(caller, 'task.read', 'org');
-    const isDeptHead =
-      isDepartmentHeadRole(caller.roles) ||
-      (!hasOrgAccess &&
-        (hasPermission(caller, 'task.assign', 'department') ||
-          hasPermission(caller, 'task.manage', 'department') ||
-          hasPermission(caller, 'task.read', 'department')));
-
-    const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
+    const scope = buildTicketScope(
+      caller,
+      await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId),
+    );
 
     await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM tasks
+        WHERE id = ${taskId}::uuid AND organization_id = ${orgId}::uuid
+        FOR UPDATE`;
       const task = await tx.task.findUnique({
         where: { organizationId_id: { organizationId: orgId, id: taskId } },
         include: {
+          project: { select: PROJECT_SCOPE_SELECT },
           assignments: {
             select: { id: true, employeeId: true, status: true },
           },
         },
       });
 
-      const isCreator = task?.createdBy === caller.userId;
-      const isAssignee =
-        callerCtx.employeeId !== null &&
-        Boolean(task?.assignments.some((a) => a.employeeId === callerCtx.employeeId));
-      const isManagedHead =
-        Boolean(task) &&
-        isDeptHead &&
-        callerCtx.headedDepartmentIds.includes(task!.departmentId);
-
-      if (!task || (!hasOrgAccess && !isManagedHead && !isCreator && !isAssignee)) {
+      if (!task || !isTicketInScope(scope, task)) {
         throw new NotFoundException({
           code: 'NOT_FOUND',
           message: 'Task not found',
@@ -1134,6 +1364,16 @@ export class TasksService {
         (a) => a.employeeId === targetEmp.id,
       );
 
+      // A new person starts at the status the ticket already has.
+      const startStatus = task.workflowStatus;
+      const completedAt = startStatus === 'done' ? new Date() : null;
+
+      if (task.assignmentType === 'unassigned') {
+        await tx.task.update({
+          where: { organizationId_id: { organizationId: orgId, id: task.id } },
+          data: { assignmentType: 'individual' },
+        });
+      }
       if (task.assignmentType === 'self') {
         await tx.task.update({
           where: { organizationId_id: { organizationId: orgId, id: task.id } },
@@ -1167,14 +1407,14 @@ export class TasksService {
           where: {
             organizationId_id: { organizationId: orgId, id: existingAssignment.id },
           },
-          data: { status: 'todo', completedAt: null },
+          data: { status: startStatus, completedAt },
         });
         await tx.taskStatusEvent.create({
           data: {
             organizationId: orgId,
             assignmentId: existingAssignment.id,
             fromStatus: 'cancelled',
-            toStatus: 'todo',
+            toStatus: startStatus,
             actorUserId: caller.userId,
           },
         });
@@ -1184,7 +1424,8 @@ export class TasksService {
             organizationId: orgId,
             taskId: task.id,
             employeeId: targetEmp.id,
-            status: 'todo',
+            status: startStatus,
+            completedAt,
           },
         });
         assignmentId = createdAsg.id;
@@ -1194,34 +1435,30 @@ export class TasksService {
             organizationId: orgId,
             assignmentId: createdAsg.id,
             fromStatus: null,
-            toStatus: 'todo',
+            toStatus: startStatus,
             actorUserId: caller.userId,
           },
         });
       }
 
       if (assignmentId && targetEmp.userId !== caller.userId) {
-        await tx.notification.upsert({
-          where: {
-            userId_dedupeKey: {
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          events: [
+            {
               userId: targetEmp.userId,
+              type: 'task.assigned',
+              title: `New task assigned: ${task.title}`,
+              body: `Priority: ${task.priority}`,
+              payload: {
+                taskId: task.id,
+                assignmentId,
+                href: `/tasks?taskId=${task.id}`,
+              },
               dedupeKey: `task.assigned:${task.id}:${targetEmp.userId}`,
+              upsert: true,
             },
-          },
-          update: {
-            title: `New task assigned: ${task.title}`,
-            body: `Priority: ${task.priority}`,
-            readAt: null,
-          },
-          create: {
-            organizationId: orgId,
-            userId: targetEmp.userId,
-            type: 'task.assigned',
-            title: `New task assigned: ${task.title}`,
-            body: `Priority: ${task.priority}`,
-            payload: { taskId: task.id, assignmentId },
-            dedupeKey: `task.assigned:${task.id}:${targetEmp.userId}`,
-          },
+          ],
         });
       }
 
@@ -1285,6 +1522,7 @@ export class TasksService {
               requiresReview: true,
               department: { select: { id: true, name: true } },
               team: { select: { id: true, name: true } },
+              creator: { select: { id: true, displayName: true, email: true } },
             },
           },
           submissions: {
@@ -1321,6 +1559,7 @@ export class TasksService {
             requiresReview: a.task.requiresReview,
             department: a.task.department,
             team: a.task.team,
+            creator: a.task.creator,
           },
           latestReview: latestSub
             ? {
@@ -1347,6 +1586,7 @@ export class TasksService {
     title: string;
     priority?: 'low' | 'medium' | 'high' | 'urgent';
     dueDate: Date | null;
+    creator?: { id: string; displayName: string; email?: string | null } | null;
     assignments: {
       status: string;
       employee: { firstName: string; lastName: string };
@@ -1373,6 +1613,7 @@ export class TasksService {
       priority: t.priority ?? 'medium',
       status: boardStatus,
       dueDate: t.dueDate ? t.dueDate.toISOString().slice(0, 10) : null,
+      creator: t.creator ?? null,
       assignees: activeAssignments.map((a) =>
         `${a.employee.firstName} ${a.employee.lastName}`.trim(),
       ),
@@ -1385,7 +1626,10 @@ export class TasksService {
     const isDeptHead =
       isDepartmentHeadRole(caller.roles) ||
       (!isSuperAdmin && hasPermission(caller, 'task.board.department', 'department'));
-    const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
+    // Org-wide callers are not filtered by department, so their employee context is not needed.
+    const callerCtx = isSuperAdmin
+      ? { employeeId: null, departmentId: null, headedDepartmentIds: [] as string[] }
+      : await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
 
     let targetDepartmentId: string | undefined = query.departmentId;
 
@@ -1425,6 +1669,7 @@ export class TasksService {
         title: true,
         priority: true,
         dueDate: true,
+        creator: { select: { id: true, displayName: true, email: true } },
         assignments: {
           where: { status: { not: 'cancelled' } },
           select: {
@@ -1444,24 +1689,24 @@ export class TasksService {
     const isDeptHead =
       isDepartmentHeadRole(caller.roles) ||
       (!isSuperAdmin && hasPermission(caller, 'task.board.team', 'department'));
-    const callerCtx = await this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId);
+    const [callerCtx, membership] = await Promise.all([
+      this.tasksRepo.findCallerEmployeeContext(orgId, caller.userId),
+      query.teamId
+        ? null
+        : this.prisma.teamMember.findFirst({
+            where: {
+              organizationId: orgId,
+              employee: { userId: caller.userId },
+              removedAt: null,
+              team: { archivedAt: null },
+            },
+            select: { teamId: true },
+          }),
+    ]);
 
-    let targetTeamId = query.teamId;
+    let targetTeamId = query.teamId ?? membership?.teamId;
     if (!targetTeamId) {
-      if (callerCtx.employeeId) {
-        const membership = await this.prisma.teamMember.findFirst({
-          where: {
-            organizationId: orgId,
-            employeeId: callerCtx.employeeId,
-            removedAt: null,
-            team: { archivedAt: null },
-          },
-          select: { teamId: true },
-        });
-        targetTeamId = membership?.teamId;
-      }
-
-      if (!targetTeamId && isSuperAdmin) {
+      if (isSuperAdmin) {
         const firstTeam = await this.prisma.team.findFirst({
           where: { organizationId: orgId, archivedAt: null },
           select: { id: true },
@@ -1522,6 +1767,7 @@ export class TasksService {
         title: true,
         priority: true,
         dueDate: true,
+        creator: { select: { id: true, displayName: true, email: true } },
         assignments: {
           where: { status: { not: 'cancelled' } },
           select: {

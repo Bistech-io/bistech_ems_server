@@ -5,5 +5,11 @@
       "source": "/(.*)",
       "destination": "/api"
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/v1/notifications/cron/dispatch",
+      "schedule": "0 13 * * *"
+    }
   ]
 }

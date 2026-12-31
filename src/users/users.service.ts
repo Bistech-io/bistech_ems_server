@@ -4,25 +4,41 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { PermissionScope } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
 import {
   DEPT_HEAD_ROLE_NAMES,
+  FOOD_ANNOUNCER_ROLE_NAME,
+  GUEST_ROLE_NAME,
   isDepartmentHeadRole,
   isDepartmentHeadRoleName,
+  isGuestRole,
 } from '../auth/role.utils.js';
+import { MailService } from '../common/mail/mail.service.js';
+import { runInBackground } from '../common/utils/background.util.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import type { ListUsersQueryDto } from './dto/list-users-query.dto.js';
 import type { CreateRoleDto, UpdateRoleDto } from './dto/role.dto.js';
 import type { UpdateUserRolesDto } from './dto/update-user-roles.dto.js';
 
-const RESERVED_ROLE_NAMES = new Set(['department_head', 'all', 'system']);
+const RESERVED_ROLE_NAMES = new Set([
+  'department_head',
+  'all',
+  'system',
+  GUEST_ROLE_NAME,
+  FOOD_ANNOUNCER_ROLE_NAME,
+]);
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly mailService: MailService = new MailService(),
+  ) {}
 
   private formatRoleDto(role: {
     id: string;
@@ -80,6 +96,9 @@ export class UsersService {
           },
         },
       };
+    } else {
+      // Guests are listed only on request (role=guest). Deleted guests hold no role at all.
+      where.userRoles = { some: { role: { name: { not: GUEST_ROLE_NAME } } } };
     }
 
     if (query.search) {
@@ -515,7 +534,11 @@ export class UsersService {
         if (employeeRole) {
           for (const userId of affectedUserIds) {
             const remainingCount = await tx.userRole.count({
-              where: { organizationId: orgId, userId },
+              where: {
+                organizationId: orgId,
+                userId,
+                role: { name: { not: FOOD_ANNOUNCER_ROLE_NAME } },
+              },
             });
             if (remainingCount === 0) {
               await tx.userRole.create({
@@ -583,9 +606,27 @@ export class UsersService {
     }
 
     const orgId = caller.organizationId;
-    const requestedRoleNames = Array.from(new Set(dto.roles));
+    // Food Announcer is granted and revoked in its own section. Clients echo a user's current
+    // roles back here, so the name is ignored and the stored assignment is kept below.
+    const requestedRoleNames = Array.from(new Set(dto.roles)).filter(
+      (name) => name !== FOOD_ANNOUNCER_ROLE_NAME,
+    );
 
-    return this.prisma.$transaction(async (tx) => {
+    if (requestedRoleNames.length === 0) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'At least one role besides Food Announcer is required',
+      });
+    }
+
+    if (isGuestRole(requestedRoleNames)) {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'The guest role cannot be assigned. Create a guest account instead',
+      });
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
       const targetUser = await tx.user.findUnique({
         where: {
           organizationId_id: {
@@ -614,6 +655,17 @@ export class UsersService {
       }
 
       const previousRoles = targetUser.userRoles.map((ur) => ur.role.name);
+      if (isGuestRole(previousRoles)) {
+        throw new ForbiddenException({
+          code: 'FORBIDDEN',
+          message: 'Guest accounts cannot be given other roles',
+        });
+      }
+
+      if (previousRoles.includes(FOOD_ANNOUNCER_ROLE_NAME)) {
+        requestedRoleNames.push(FOOD_ANNOUNCER_ROLE_NAME);
+      }
+
       const hadSuperAdmin = previousRoles.includes('super_admin');
       const willKeepSuperAdmin = requestedRoleNames.includes('super_admin');
 
@@ -807,13 +859,61 @@ export class UsersService {
         },
       });
 
+      const prevKey = [...previousRoles].sort().join(',');
+      const nextKey = [...resolvedRoleNames].sort().join(',');
+      if (prevKey !== nextKey) {
+        await NotificationsService.emitNotifications(tx, {
+          organizationId: orgId,
+          events: [
+            {
+              userId: targetUser.id,
+              type: 'rbac.user_roles_updated',
+              title: 'Workspace roles updated',
+              body: `Active roles: ${resolvedRoleNames.join(', ')}`,
+              payload: {
+                roles: resolvedRoleNames,
+                href: '/dashboard',
+              },
+              dedupeKey: `rbac.user_roles_updated:${targetUser.id}:${Date.now()}`,
+            },
+          ],
+        });
+      }
+
       return {
         id: targetUser.id,
         email: targetUser.email,
         displayName: targetUser.displayName,
         accountStatus: targetUser.accountStatus,
         roles: resolvedRoleNames,
+        rolesChanged: prevKey !== nextKey,
       };
     });
+
+    if (
+      result.rolesChanged &&
+      result.email &&
+      typeof this.mailService?.sendGovernanceUpdateEmail === 'function'
+    ) {
+      await runInBackground('Governance update email', () =>
+        this.mailService.sendGovernanceUpdateEmail({
+          to: result.email,
+          recipientName: result.displayName,
+          subject: 'Your BisTech EMS workspace roles were updated',
+          heading: 'Workspace Permissions Updated',
+          summary: `An administrator updated your BisTech EMS roles to: ${result.roles.join(', ')}.`,
+          ctaLabel: 'Open Dashboard',
+          ctaPath: '/dashboard',
+        }),
+      );
+    }
+
+    return {
+      id: result.id,
+      email: result.email,
+      displayName: result.displayName,
+      accountStatus: result.accountStatus,
+      roles: result.roles,
+    };
   }
 }

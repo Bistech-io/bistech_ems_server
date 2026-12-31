@@ -34,6 +34,8 @@ const ALL_ORG_PERMISSIONS: Record<string, ScopeLevel> = {
   'task.read': 'org',
   'task.board.team': 'org',
   'task.board.department': 'org',
+  'task.board.org': 'org',
+  'project.create': 'org',
   'task.work': 'own',
   'task.comment': 'org',
   'task.review': 'org',
@@ -44,6 +46,31 @@ const ALL_ORG_PERMISSIONS: Record<string, ScopeLevel> = {
   'feedback.submit': 'own',
   'feedback.read': 'org',
   'feedback.manage': 'org',
+};
+
+/**
+ * What a guest may see: everything a Super Admin can read. The last three keys also allow writes,
+ * but the review queue, task comments and office IP settings cannot be read without them.
+ * AuthGuard rejects every write request from a guest.
+ */
+export const GUEST_PERMISSIONS: Record<string, ScopeLevel> = {
+  'user.read': 'org',
+  'audit.read': 'org',
+  'employee.read': 'org',
+  'employee.read.sensitive': 'org',
+  'employee.history.read': 'org',
+  'org.structure.read': 'org',
+  'attendance.read': 'org',
+  'task.read': 'org',
+  'task.board.team': 'org',
+  'task.board.department': 'org',
+  'task.board.org': 'org',
+  'team.read': 'org',
+  'dashboard.read': 'org',
+  'feedback.read': 'org',
+  'task.review': 'org',
+  'task.comment': 'org',
+  'org.settings.manage': 'org',
 };
 
 /**
@@ -72,6 +99,8 @@ export const SYSTEM_ROLE_DEFAULT_PERMISSIONS: Record<
     'task.create.self': 'own',
     'task.assign': 'org',
     'task.read': 'org',
+    'task.board.org': 'org',
+    'project.create': 'department',
     'task.work': 'own',
     'task.comment': 'org',
     'team.read': 'org',
@@ -89,6 +118,8 @@ export const SYSTEM_ROLE_DEFAULT_PERMISSIONS: Record<
     'task.assign': 'org',
     'task.read': 'department',
     'task.board.department': 'department',
+    'task.board.org': 'org',
+    'project.create': 'department',
     'task.work': 'own',
     'task.comment': 'department',
     'task.review': 'department',
@@ -106,6 +137,8 @@ export const SYSTEM_ROLE_DEFAULT_PERMISSIONS: Record<
     'task.assign': 'org',
     'task.read': 'team',
     'task.board.team': 'team',
+    'task.board.org': 'org',
+    'project.create': 'department',
     'task.work': 'own',
     'task.comment': 'team',
     'team.read': 'team',

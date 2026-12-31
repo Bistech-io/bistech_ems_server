@@ -141,4 +141,42 @@ describe('MailService (Gmail SMTP via Nodemailer)', () => {
       }),
     ).rejects.toThrow('SMTP email failed (EAUTH): Invalid login');
   });
+
+  it('sends welcome onboarding and security alert emails best-effort without throwing on SMTP failures', async () => {
+    process.env.SMTP_USER = 'siam.bistech@gmail.com';
+    process.env.SMTP_PASS = 'abcdefghijklmnop';
+    process.env.FRONTEND_URL = 'https://ems.bistech.io';
+
+    sendMailMock.mockResolvedValueOnce({ messageId: '<welcome-1@gmail.com>' });
+    const service = new MailService();
+
+    await service.sendWelcomeOnboardingEmail({
+      to: 'new.hire@bistech.io',
+      recipientName: 'Tariq Hasan',
+      username: 'tariq.hasan',
+      employeeCode: 'BST-0042',
+      departmentName: 'Engineering',
+      designationTitle: 'Backend Engineer',
+    });
+
+    expect(sendMailMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'new.hire@bistech.io',
+        subject: 'Welcome to BisTech EMS',
+        html: expect.stringContaining('BST-0042'),
+      }),
+    );
+
+    // Best-effort alerts swallow SMTP failures rather than aborting caller flows
+    sendMailMock.mockRejectedValueOnce(new Error('SMTP down'));
+    await expect(
+      service.sendSecurityAlertEmail({
+        to: 'user@bistech.io',
+        recipientName: 'Nadia',
+        subject: 'Security Alert',
+        heading: 'Password Changed',
+        summary: 'Your password was updated.',
+      }),
+    ).resolves.toBeUndefined();
+  });
 });

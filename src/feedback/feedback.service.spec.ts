@@ -476,4 +476,221 @@ describe('FeedbackService', () => {
     });
     expect(noticeCreateMock).toHaveBeenCalledTimes(3);
   });
+
+  it('emits board.notice.pinned, board.opinion.submitted, board.opinion.status_changed, and board.sticky_note.added notifications', async () => {
+    const createManyNotifs = vi.fn().mockResolvedValue({ count: 1 });
+    const prisma = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          boardNotice: {
+            create: vi.fn().mockResolvedValue(makeNoticeRow()),
+            findFirst: vi.fn().mockResolvedValue({
+              id: OPINION_ID,
+              subject: 'AC temperature in Zone B',
+              submittedBy: USER_EMP_ID,
+              pinExpiresAt: null,
+            }),
+            update: vi.fn().mockResolvedValue(makeNoticeRow({ status: 'resolved' })),
+          },
+          boardOpinion: {
+            create: vi.fn().mockResolvedValue(makeOpinionRow()),
+            findFirst: vi.fn().mockResolvedValue({
+              id: OPINION_ID,
+              subject: 'AC temperature in Zone B',
+              submittedBy: USER_EMP_ID,
+              kind: 'issue',
+            }),
+            update: vi.fn().mockResolvedValue(
+              makeOpinionRow({ status: 'resolved', resolutionNote: 'Fixed HVAC' }),
+            ),
+          },
+          boardStickyNote: {
+            create: vi.fn().mockResolvedValue({
+              id: 'note-1',
+              noticeId: null,
+              opinionId: OPINION_ID,
+              body: 'Thanks for flagging!',
+              createdAt: new Date('2026-12-10T09:00:00Z'),
+              updatedAt: new Date('2026-12-10T09:00:00Z'),
+              author: { id: USER_ADMIN_ID, displayName: 'BisTech Admin', email: 'admin@bistech.io' },
+            }),
+            findMany: vi.fn().mockResolvedValue([{ authorUserId: 'peer-user-1' }]),
+          },
+          user: {
+            findMany: vi.fn().mockResolvedValue([
+              { id: USER_EMP_ID },
+              { id: USER_ADMIN_ID },
+            ]),
+          },
+          notification: { createMany: createManyNotifs },
+          auditLog: { create: vi.fn().mockResolvedValue({}) },
+        }),
+      ),
+    } as unknown as PrismaService;
+
+    const service = new FeedbackService(prisma);
+
+    // 1. Notice pinned -> notifies employee (excludes posting admin)
+    await service.createFeedback(
+      {
+        isNotice: true,
+        category: 'general',
+        subject: 'Office Closed This Friday',
+        body: 'Maintenance closure.',
+      },
+      ADMIN_CALLER,
+    );
+    expect(createManyNotifs).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            userId: USER_EMP_ID,
+            type: 'board.notice.pinned',
+          }),
+        ],
+      }),
+    );
+
+    // 2. Opinion submitted -> notifies moderators (excludes submitting employee)
+    await service.createFeedback(
+      {
+        isNotice: false,
+        kind: 'issue',
+        category: 'workplace',
+        subject: 'AC temperature in Zone B',
+        body: 'Warm air only.',
+      },
+      EMPLOYEE_CALLER,
+    );
+    expect(createManyNotifs).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            userId: USER_ADMIN_ID,
+            type: 'board.opinion.submitted',
+          }),
+        ],
+      }),
+    );
+
+    // 3. Sticky note added on opinion -> notifies submitter + prior commenter (excludes author)
+    await service.createComment(OPINION_ID, { body: 'Thanks for flagging!' }, ADMIN_CALLER);
+    expect(createManyNotifs).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        data: expect.arrayContaining([
+          expect.objectContaining({
+            userId: USER_EMP_ID,
+            type: 'board.sticky_note.added',
+          }),
+          expect.objectContaining({
+            userId: 'peer-user-1',
+            type: 'board.sticky_note.added',
+          }),
+        ]),
+      }),
+    );
+
+    // 4. Opinion status updated -> notifies submitter
+    const txOpinionOnly = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          boardNotice: { findFirst: vi.fn().mockResolvedValue(null) },
+          boardOpinion: {
+            findFirst: vi.fn().mockResolvedValue({
+              id: OPINION_ID,
+              subject: 'AC temperature in Zone B',
+              submittedBy: USER_EMP_ID,
+              kind: 'issue',
+            }),
+            update: vi.fn().mockResolvedValue(
+              makeOpinionRow({ status: 'resolved', resolutionNote: 'Fixed HVAC' }),
+            ),
+          },
+          notification: { createMany: createManyNotifs },
+          auditLog: { create: vi.fn().mockResolvedValue({}) },
+        }),
+      ),
+    } as unknown as PrismaService;
+    const service2 = new FeedbackService(txOpinionOnly);
+    await service2.updateFeedback(
+      OPINION_ID,
+      { status: 'resolved', resolutionNote: 'Fixed HVAC' },
+      ADMIN_CALLER,
+    );
+    expect(createManyNotifs).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            userId: USER_EMP_ID,
+            type: 'board.opinion.status_changed',
+          }),
+        ],
+      }),
+    );
+  });
+
+  it('embeds comments only when commentsLimit is requested', async () => {
+    const note = {
+      id: 'note-1',
+      noticeId: null,
+      opinionId: OPINION_ID,
+      body: 'Facilities are on it.',
+      createdAt: new Date('2026-11-25T10:00:00Z'),
+      updatedAt: new Date('2026-11-25T10:00:00Z'),
+      author: { id: USER_ADMIN_ID, displayName: 'BisTech Admin', email: 'admin@bistech.io' },
+    };
+    const findOpinions = vi
+      .fn()
+      .mockResolvedValue([makeOpinionRow({ stickyNotes: [note], _count: { stickyNotes: 1 } })]);
+    const prisma = {
+      boardNotice: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+        count: vi.fn().mockResolvedValue(0),
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      boardOpinion: { count: vi.fn().mockResolvedValue(1), findMany: findOpinions },
+    } as unknown as PrismaService;
+    const service = new FeedbackService(prisma);
+
+    const plain = await service.listFeedback(EMPLOYEE_CALLER, { page: 1, limit: 20 });
+    expect(plain.items[0]).not.toHaveProperty('comments');
+    expect(findOpinions.mock.calls[0][0].include).not.toHaveProperty('stickyNotes');
+
+    const withComments = await service.listFeedback(EMPLOYEE_CALLER, {
+      page: 1,
+      limit: 20,
+      commentsLimit: 5,
+    });
+    expect(withComments.items[0]).toMatchObject({
+      commentCount: 1,
+      comments: [{ id: 'note-1', feedbackId: OPINION_ID, body: 'Facilities are on it.' }],
+    });
+    expect(findOpinions.mock.calls[1][0].include.stickyNotes.take).toBe(5);
+  });
+
+  it('continues with opinions after the notices when paging past the first page', async () => {
+    const findOpinions = vi.fn().mockResolvedValue([makeOpinionRow()]);
+    const prisma = {
+      boardNotice: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+        count: vi.fn().mockResolvedValue(3),
+        findMany: vi.fn().mockResolvedValue([makeNoticeRow()]),
+      },
+      boardOpinion: { count: vi.fn().mockResolvedValue(4), findMany: findOpinions },
+    } as unknown as PrismaService;
+
+    const res = await new FeedbackService(prisma).listFeedback(EMPLOYEE_CALLER, {
+      page: 2,
+      limit: 2,
+    });
+
+    // Page 2 holds notice #3 and opinion #1.
+    expect(res.items.map((item) => item.isNotice)).toEqual([true, false]);
+    expect(findOpinions).toHaveBeenCalledTimes(1);
+    expect(findOpinions.mock.calls[0][0]).toMatchObject({ skip: 0, take: 1 });
+    expect(res.meta.total).toBe(7);
+  });
 });

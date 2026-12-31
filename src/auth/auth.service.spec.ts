@@ -3,6 +3,7 @@ import {
   UnauthorizedException,
   UnprocessableEntityException,
   BadRequestException,
+  ForbiddenException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
@@ -36,10 +37,7 @@ describe('AuthService', () => {
         update: vi.fn(),
         updateMany: vi.fn(),
       },
-      rolePermission: {
-        findMany: vi.fn().mockResolvedValue([]),
-      },
-      otpChallenge: {
+        otpChallenge: {
         findFirst: vi.fn(),
         count: vi.fn(),
         create: vi.fn(),
@@ -223,7 +221,6 @@ describe('AuthService', () => {
       });
       mockPrisma.user.update.mockResolvedValue({});
       mockPrisma.userSession.create.mockResolvedValue({ id: 'session-unlocked' });
-      mockPrisma.rolePermission.findMany.mockResolvedValue([]);
 
       const result = await authService.login({
         username: 'admin',
@@ -256,7 +253,11 @@ describe('AuthService', () => {
         employee: null,
         userRoles: [
           {
-            role: { id: 'role-1', name: 'super_admin' },
+            role: {
+              id: 'role-1',
+              name: 'super_admin',
+              rolePermissions: [{ scope: 'org', permission: { key: 'user.read' } }],
+            },
           },
         ],
       });
@@ -264,12 +265,6 @@ describe('AuthService', () => {
       mockPrisma.userSession.create.mockResolvedValue({
         id: 'session-1',
       });
-      mockPrisma.rolePermission.findMany.mockResolvedValue([
-        {
-          scope: 'org',
-          permission: { key: 'user.read' },
-        },
-      ]);
 
       const result = await authService.login({
         username: 'admin',
@@ -313,7 +308,6 @@ describe('AuthService', () => {
       });
       mockPrisma.user.update.mockResolvedValue({});
       mockPrisma.userSession.create.mockResolvedValue({ id: 'session-dh' });
-      mockPrisma.rolePermission.findMany.mockResolvedValue([]);
 
       const result = await authService.login({
         username: 'demo_dept_head',
@@ -714,6 +708,18 @@ describe('AuthService', () => {
           revokedReason: 'user_revoke',
         }),
       });
+    });
+
+    it('refuses a signed-in guest changing the password', async () => {
+      await expect(
+        authService.resetPassword({ newPassword: 'BrandNewPassword123!' }, undefined, {
+          userId: 'guest-1',
+          organizationId: 'org-1',
+          sessionId: 'sess-1',
+          roles: ['guest'],
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
     });
 
     it('resets password for authenticated user (first-login/logged-in session)', async () => {

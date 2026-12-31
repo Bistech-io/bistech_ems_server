@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service.js';
 import type { StoredAttendanceRow } from './absence.query.js';
 
@@ -280,25 +281,29 @@ export class AttendanceRepository {
     }
   }
 
-  async recordWebCheckOut(input: {
-    id: string;
-    checkOutAt: Date;
-    note?: string;
-    checkOutIp?: string | null;
-  }): Promise<StoredAttendanceRow> {
+  async recordWebCheckOut(
+    input: {
+      id: string;
+      checkOutAt: Date;
+      note?: string;
+      checkOutIp?: string | null;
+    },
+    tx?: Pick<PrismaService, 'attendanceRecord'>,
+  ): Promise<StoredAttendanceRow> {
     const data = {
       checkOutAt: input.checkOutAt,
       ...(input.note !== undefined ? { note: input.note } : {}),
       ...(input.checkOutIp ? { checkOutIp: input.checkOutIp } : {}),
     };
+    const db = tx ?? this.prisma;
     try {
-      return await this.prisma.attendanceRecord.update({
+      return await db.attendanceRecord.update({
         where: { id: input.id },
         data,
         select: FULL_RECORD_SELECT,
       });
     } catch (err) {
-      if (!isMissingAttendanceSecurityColumnError(err)) throw err;
+      if (tx || !isMissingAttendanceSecurityColumnError(err)) throw err;
       await this.ensureAttendanceSecurityColumns();
       return this.prisma.attendanceRecord.update({
         where: { id: input.id },
@@ -448,6 +453,69 @@ export class AttendanceRepository {
     });
 
     return row?.workDate ?? null;
+  }
+
+  async findFirstCheckInDateByUserId(
+    organizationId: string,
+    userId: string,
+  ): Promise<Date | null> {
+    const row = await this.prisma.attendanceRecord.findFirst({
+      where: {
+        organizationId,
+        employee: { userId },
+        OR: [
+          { checkInAt: { not: null } },
+          { status: { in: ['present', 'late', 'first_day'] } },
+        ],
+      },
+      orderBy: { workDate: 'asc' },
+      select: { workDate: true },
+    });
+
+    return row?.workDate ?? null;
+  }
+
+  async findFirstCheckInDatesInScope(
+    organizationId: string,
+    filter: {
+      employeeId?: string;
+      allowedDepartmentIds?: string[];
+      ownEmployeeId?: string;
+    },
+  ): Promise<{ employeeId: string; workDate: Date }[]> {
+    const scopeClauses: Prisma.AttendanceRecordWhereInput[] = [];
+    if (filter.allowedDepartmentIds && filter.ownEmployeeId) {
+      scopeClauses.push({
+        OR: [
+          { employee: { departmentId: { in: filter.allowedDepartmentIds } } },
+          { employeeId: filter.ownEmployeeId },
+        ],
+      });
+    } else if (filter.allowedDepartmentIds) {
+      scopeClauses.push({ employee: { departmentId: { in: filter.allowedDepartmentIds } } });
+    } else if (filter.ownEmployeeId) {
+      scopeClauses.push({ employeeId: filter.ownEmployeeId });
+    }
+
+    const groups = await this.prisma.attendanceRecord.groupBy({
+      by: ['employeeId'],
+      where: {
+        organizationId,
+        ...(filter.employeeId ? { employeeId: filter.employeeId } : {}),
+        AND: scopeClauses,
+        OR: [
+          { checkInAt: { not: null } },
+          { status: { in: ['present', 'late', 'first_day'] } },
+        ],
+      },
+      _min: { workDate: true },
+    });
+
+    return groups.flatMap((group) =>
+      group._min.workDate
+        ? [{ employeeId: group.employeeId, workDate: group._min.workDate }]
+        : [],
+    );
   }
 
   async findFirstCheckInDatesForEmployees(

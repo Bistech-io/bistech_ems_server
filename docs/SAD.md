@@ -1,6 +1,6 @@
 # SAD: Security Architecture Document, BisTech EMS
 
-Version: 1.0 | Date: 2026-11-17
+Version: 1.1 | Date: 2026-12-30
 Scope: security and privacy controls, mapped to NestJS building blocks. Values marked "proposal" need confirmation.
 Test IDs (T-xx) are defined in FSD.md section 12 and used by FTL.md.
 
@@ -58,7 +58,7 @@ OTP details: 6 digits from a CSPRNG (never `Math.random`); stored as HMAC-SHA256
 - Composite FKs block cross-tenant references. Row-Level Security is a later defence in depth.
 - Board-only task views return reduced cards; comments and submission text need a task-level permission.
 - The permission matrix and seed come from one definition (in `packages/contracts`), which also types decorator keys.
-- Rules no role can override: reviewer is never the submitter (DB CHECK + API); Dept Head acts only in departments they head; only Super Admin assigns roles or heads; nobody changes own roles/department/designation/status; HR cannot touch HR/Dept Head/Super Admin accounts; department head cannot be deactivated until replaced; last Super Admin protected; seeded system roles cannot be deleted or renamed.
+- Rules no role can override: in the review endpoint the reviewer is never the submitter (DB CHECK + API), while anyone with a ticket in scope may set its status directly, `done` included, and every move is logged with the actor (FSD 2.8); Dept Head acts only in departments they head; only Super Admin assigns roles or heads; nobody changes own roles/department/designation/status; HR cannot touch HR/Dept Head/Super Admin accounts; department head cannot be deactivated until replaced; last Super Admin protected; seeded system roles cannot be deleted or renamed.
 
 ## 5. Data classification
 
@@ -76,7 +76,7 @@ OTP details: 6 digits from a CSPRNG (never `Math.random`); stored as HMAC-SHA256
 - Staging/dev use synthetic data only.
 
 ### Retention (proposal, A12; legal review before hard deletion)
-Employee/history/attendance 7 y after exit; tasks/submissions/comments/feedback 3 y after closure; audit logs 3 y online then archived; notifications 90 d after read; sessions/tokens/OTP 30 d after expiry; idempotency keys 7 d; backups expire per 8.6 below.
+Employee/history/attendance 7 y after exit; tasks/submissions/comments/feedback 3 y after closure (for a finished project this applies to its `project_history` record, which keeps the text after the working rows are deleted, FSD 2.13); audit logs 3 y online then archived; notifications 90 d after read; sessions/tokens/OTP 30 d after expiry; idempotency keys 7 d; backups expire per 8.6 below.
 
 ## 6. Application and infrastructure controls
 
@@ -86,7 +86,7 @@ Employee/history/attendance 7 y after exit; tasks/submissions/comments/feedback 
 - Errors: one global filter; stack traces/SQL logged with request id, never returned.
 - Secrets: host secret manager, validated at boot, rotated on staff change, secret scanning in CI + pre-commit, per-environment. **Gmail credentials (app password or OAuth2 refresh token) live here and are never logged.**
 - Dependencies: lockfile, `npm audit`, scheduled updates, block merges on critical findings.
-- Database: app role has no DDL; migrations use a separate role; INSERT+SELECT only on `audit_logs` and `task_status_events`; statement timeout; no public DB endpoint.
+- Database: app role has no DDL; migrations use a separate role; INSERT+SELECT only on `audit_logs` and `project_history`; `task_status_events` and `task_comments` cannot be changed and are deleted only together with their ticket; statement timeout; no public DB endpoint.
 - Network: edge/WAF; origin accepts only edge traffic where supported; admin access via VPN or provider console with MFA.
 - `/health` returns only `{"status":"ok"}`; `/ready` internal; Swagger disabled in production.
 - Frontend: dark-theme contrast checked against WCAG AA; axe runs in dark mode.
@@ -148,7 +148,7 @@ Phase is MVP unless marked Later. Mark done when implemented **and** when its te
 | S-13 | Every route declares permission or `@Public()`; deny-by-default; CI fails on undeclared | T-14 |
 | S-14 | Server-side permission, scope, record checks; 404 out of scope | T-15, T-16 |
 | S-15 | Dept Heads limited to managed departments; board-only views hide comments/submissions | T-17 |
-| S-16 | No self-review (API + DB) | T-18 |
+| S-16 | No self-review through the review endpoint (API + DB); direct status moves logged with actor | T-18 |
 | S-17 | Role change rules; HR limits; last Super Admin; head assignment syncs role | T-19 |
 | S-18 | Org id from session only; composite FKs; cross-tenant test | T-20 |
 | S-19 | Sensitive profile permission; non-owner reads audited | T-21 |

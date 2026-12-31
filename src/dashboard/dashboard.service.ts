@@ -1,7 +1,7 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.guard.js';
 import { hasPermission } from '../auth/permission.utils.js';
-import { isDepartmentHeadRole } from '../auth/role.utils.js';
+import { FOOD_ANNOUNCER_ROLE_NAME, isDepartmentHeadRole } from '../auth/role.utils.js';
 import {
   getMonthStartIso,
   getOrgZonedParts,
@@ -25,6 +25,7 @@ const SYSTEM_ROLE_SET = new Set([
   'dept_head',
   'department_head',
   'employee',
+  FOOD_ANNOUNCER_ROLE_NAME,
 ]);
 
 @Injectable()
@@ -81,6 +82,7 @@ export class DashboardService {
       taskAssignments,
       openFeedbackCount,
       notifications,
+      historyDoneCount,
     ] = await Promise.all([
       this.dashboardRepo.findHolidayDates(organizationId, monthStart, todayDateStr),
       this.dashboardRepo.findAttendanceInRange(
@@ -93,6 +95,7 @@ export class DashboardService {
       this.dashboardRepo.findTaskAssignments(organizationId, profile.id),
       this.dashboardRepo.countOpenFeedbackByUser(organizationId, userId),
       this.dashboardRepo.findRecentNotifications(organizationId, userId),
+      this.dashboardRepo.countHistoryDone(organizationId, profile.employeeCode),
     ]);
 
     const todayAttendanceRow =
@@ -106,6 +109,7 @@ export class DashboardService {
       todayAttendanceRow,
       firstCheckInDate,
       taskAssignments,
+      historyDoneCount,
       openFeedbackCount,
       notifications,
     });

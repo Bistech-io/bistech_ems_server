@@ -175,6 +175,20 @@ export class DashboardRepository {
     }));
   }
 
+  /** Finished parts of projects that moved to history, so totals stay the same (FSD 2.13). */
+  async countHistoryDone(organizationId: string, employeeCode?: string): Promise<number> {
+    const [row] = await this.prisma.$queryRaw<Array<{ count: number }>>`
+      SELECT count(*)::int AS count
+      FROM project_history h,
+        jsonb_array_elements(h.data->'tickets') t,
+        jsonb_array_elements(COALESCE(t->'people', '[]'::jsonb)) p
+      WHERE h.organization_id = ${organizationId}::uuid
+        AND t->>'status' = 'done'
+        AND p->>'status' = 'done'
+        AND (${employeeCode ?? null}::text IS NULL OR p->>'code' = ${employeeCode ?? null}::text)`;
+    return row.count;
+  }
+
   async countOpenFeedbackByUser(
     organizationId: string,
     userId: string,
@@ -205,6 +219,7 @@ export class DashboardRepository {
         type: true,
         title: true,
         body: true,
+        payload: true,
         readAt: true,
         createdAt: true,
       },
@@ -334,22 +349,28 @@ export class DashboardRepository {
   async findOrgTaskAssignments(
     organizationId: string,
   ): Promise<RawOrgTaskAssignmentRow[]> {
-    const rows = await this.prisma.taskAssignment.findMany({
-      where: {
-        organizationId,
-        status: { not: 'cancelled' },
-        task: { status: 'active' },
-      },
-      select: {
-        status: true,
-        task: { select: { dueDate: true } },
-      },
-    });
+    const [rows, historyDone] = await Promise.all([
+      this.prisma.taskAssignment.findMany({
+        where: {
+          organizationId,
+          status: { not: 'cancelled' },
+          task: { status: 'active' },
+        },
+        select: {
+          status: true,
+          task: { select: { dueDate: true } },
+        },
+      }),
+      this.countHistoryDone(organizationId),
+    ]);
 
-    return rows.map((r) => ({
-      status: r.status,
-      dueDate: r.task.dueDate,
-    }));
+    return [
+      ...rows.map((r) => ({
+        status: r.status,
+        dueDate: r.task.dueDate,
+      })),
+      ...Array.from({ length: historyDone }, () => ({ status: 'done' as const, dueDate: null })),
+    ];
   }
 
   async countOrgOpenFeedback(organizationId: string): Promise<number> {

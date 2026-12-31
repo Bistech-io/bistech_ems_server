@@ -1,4 +1,7 @@
 import type { z } from 'zod';
+import { createFoodMenuSchema, updateFoodMenuSchema } from '../src/food-menus/dto/food-menu.dto.js';
+import { assignFoodAnnouncerSchema } from '../src/users/dto/food-announcer.dto.js';
+import { createGuestAccountSchema } from '../src/users/dto/guest-account.dto.js';
 import {
   attendanceListQuerySchema,
   attendanceSummaryQuerySchema,
@@ -68,6 +71,17 @@ import {
   updateTeamSchema,
 } from '../src/teams/dto/team.dto.js';
 import { listUsersQuerySchema } from '../src/users/dto/list-users-query.dto.js';
+import {
+  listNotificationsQuerySchema,
+  unreadCountQuerySchema,
+  updateNotificationPreferencesSchema,
+} from '../src/notifications/dto/notifications.dto.js';
+import {
+  putRemoteAvatarSchema,
+  putRemoteNoteSchema,
+  putRemoteTalkSchema,
+  updateRemoteStatusSchema,
+} from '../src/remote-workspace/dto/remote-workspace.dto.js';
 import {
   createRoleSchema,
   updateRoleSchema,
@@ -831,10 +845,13 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
       subject: 'Improve filter persistence on Tasks',
       body: 'Keep selected status and assignee filters after page refresh.',
     },
-    shouldPass: [{ label: 'accepts notice payload', patch: { isNotice: true } }],
+    shouldPass: [
+      { label: 'accepts notice payload', patch: { isNotice: true } },
+    ],
     shouldFail: [
       { label: 'rejects subject < 5 chars', patch: { subject: 'Help' }, expectedField: 'subject' },
       { label: 'rejects body < 10 chars', patch: { body: 'Too short' }, expectedField: 'body' },
+      { label: 'rejects food, which has its own menu', patch: { isNotice: true, category: 'food', pinExpiresAt: '2099-01-01T18:00:00.000Z' }, expectedField: 'category' },
       { label: 'rejects unknown category', patch: { category: 'payroll' }, expectedField: 'category' },
     ],
   },
@@ -919,6 +936,68 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
     ],
   },
   {
+    name: 'Users / createGuestAccountSchema',
+    schema: createGuestAccountSchema,
+    baseValid: {
+      displayName: 'Client Demo',
+      username: 'client.demo',
+      email: 'client@example.com',
+      password: 'long-enough-1',
+    },
+    shouldPass: [
+      {
+        label: 'normalizes username and email',
+        patch: { username: ' Client.Demo ', email: ' Client@Example.com ' },
+        expectedParsed: { username: 'client.demo', email: 'client@example.com' },
+      },
+    ],
+    shouldFail: [
+      { label: 'rejects a short password', patch: { password: 'short' }, expectedField: 'password' },
+      { label: 'rejects spaces in username', patch: { username: 'client demo' }, expectedField: 'username' },
+      { label: 'rejects an invalid email', patch: { email: 'client' }, expectedField: 'email' },
+      { label: 'rejects attempts to set roles', patch: { roles: ['super_admin'] } },
+    ],
+  },
+  {
+    name: 'Food menus / createFoodMenuSchema',
+    schema: createFoodMenuSchema,
+    baseValid: {
+      servingDate: '2099-01-01',
+      items: [{ dish: 'plain-rice' }, { dish: 'goru-vuna', isMain: true }],
+    },
+    shouldPass: [
+      { label: 'accepts a typed name for an "other" dish', patch: { items: [{ dish: 'vorta-other', customName: 'শুঁটকি ভর্তা' }] } },
+      { label: 'accepts two differently named "other" dishes', patch: { items: [{ dish: 'vorta-other', customName: 'শুঁটকি ভর্তা' }, { dish: 'vorta-other', customName: 'টমেটো ভর্তা' }, { dish: 'salad-other', customName: 'মিক্সড সালাদ' }] } },
+    ],
+    shouldFail: [
+      { label: 'rejects an impossible date', patch: { servingDate: '2099-02-30' }, expectedField: 'servingDate' },
+      { label: 'rejects a date with a time', patch: { servingDate: '2099-01-01T00:00:00Z' }, expectedField: 'servingDate' },
+      { label: 'rejects an empty menu', patch: { items: [] }, expectedField: 'items' },
+      { label: 'rejects an unknown dish', patch: { items: [{ dish: 'pizza' }] }, expectedField: 'items.0.dish' },
+      { label: 'rejects the same dish twice', patch: { items: [{ dish: 'dal' }, { dish: 'dal' }] }, expectedField: 'items.1.dish' },
+      { label: 'rejects two main dishes', patch: { items: [{ dish: 'goru-vuna', isMain: true }, { dish: 'dim-vuna', isMain: true }] }, expectedField: 'items.1.isMain' },
+      { label: 'rejects an "other" dish without a name', patch: { items: [{ dish: 'vaji-other', customName: ' ' }] }, expectedField: 'items.0.customName' },
+      { label: 'rejects a typed name on a known dish', patch: { items: [{ dish: 'dal', customName: 'ডাল' }] }, expectedField: 'items.0.customName' },
+      { label: 'rejects more than 12 dishes', patch: { items: Array.from({ length: 13 }, (_, i) => ({ dish: 'vaji-other', customName: `ভাজি ${i}` })) }, expectedField: 'items' },
+    ],
+  },
+  {
+    name: 'Food menus / updateFoodMenuSchema',
+    schema: updateFoodMenuSchema,
+    baseValid: { items: [{ dish: 'dal' }] },
+    shouldFail: [
+      { label: 'rejects moving a menu to another date', patch: { servingDate: '2099-01-01' } },
+    ],
+  },
+  {
+    name: 'Users / assignFoodAnnouncerSchema',
+    schema: assignFoodAnnouncerSchema,
+    baseValid: { userId: UUID_1 },
+    shouldFail: [
+      { label: 'rejects an invalid userId', patch: { userId: 'nadia' }, expectedField: 'userId' },
+    ],
+  },
+  {
     name: 'Users / updateUserRolesSchema',
     schema: updateUserRolesSchema,
     baseValid: { roles: ['dept_head', 'employee'], departmentId: UUID_1 },
@@ -956,6 +1035,166 @@ export const DTO_SAMPLE_MATRIX: DtoSampleSuite[] = [
       { label: 'rejects invalid timezone', patch: { timezone: 'Mars/Olympus' }, expectedField: 'timezone' },
       { label: 'rejects duplicate weekendDays', patch: { weekendDays: [5, 5] }, expectedField: 'weekendDays' },
       { label: 'rejects invalid office IP/CIDR', patch: { allowedOfficeIps: ['999.999.1.1'] }, expectedField: 'allowedOfficeIps.0' },
+    ],
+  },
+
+  // ---------------------------------------------------------------------------
+  // NOTIFICATIONS MODULE
+  // ---------------------------------------------------------------------------
+  {
+    name: 'Notifications / listNotificationsQuerySchema',
+    schema: listNotificationsQuerySchema,
+    baseValid: { page: 1, limit: 20, unreadOnly: 'true', type: 'task.assigned' },
+    shouldPass: [
+      { label: 'accepts empty query with defaults', payload: {} },
+      {
+        label: 'coerces string pagination and unreadOnly',
+        payload: { page: '2', limit: '15', unreadOnly: 'false' },
+        expectedParsed: { page: 2, limit: 15, unreadOnly: false },
+      },
+    ],
+    shouldFail: [
+      { label: 'rejects limit > 50', patch: { limit: 51 }, expectedField: 'limit' },
+      { label: 'rejects page < 1', patch: { page: 0 }, expectedField: 'page' },
+      { label: 'rejects invalid unreadOnly string', patch: { unreadOnly: 'yes' }, expectedField: 'unreadOnly' },
+    ],
+  },
+  {
+    name: 'Notifications / updateNotificationPreferencesSchema',
+    schema: updateNotificationPreferencesSchema,
+    baseValid: {
+      mutedCategories: ['subtasks', 'board'],
+      emailEnabled: true,
+      digestMode: 'daily',
+    },
+    shouldPass: [
+      { label: 'accepts empty partial update {}', payload: {} },
+      {
+        label: 'deduplicates mutedCategories',
+        patch: { mutedCategories: ['tasks', 'tasks'] },
+        expectedParsed: { mutedCategories: ['tasks'] },
+      },
+    ],
+    shouldFail: [
+      {
+        label: 'rejects unmuteable security category',
+        patch: { mutedCategories: ['security'] },
+        expectedField: 'mutedCategories.0',
+      },
+      {
+        label: 'rejects unknown digestMode',
+        patch: { digestMode: 'hourly' },
+        expectedField: 'digestMode',
+      },
+    ],
+  },
+  {
+    name: 'Notifications / unreadCountQuerySchema',
+    schema: unreadCountQuerySchema,
+    baseValid: { workspaceVersion: 5 },
+    shouldPass: [
+      { label: 'accepts empty query {}', payload: {} },
+      { label: 'treats empty string workspaceVersion as undefined', payload: { workspaceVersion: '' }, expectedParsed: { workspaceVersion: undefined } },
+      { label: 'coerces string workspaceVersion', payload: { workspaceVersion: '12' }, expectedParsed: { workspaceVersion: 12 } },
+    ],
+    shouldFail: [
+      { label: 'rejects negative workspaceVersion', patch: { workspaceVersion: -1 }, expectedField: 'workspaceVersion' },
+      { label: 'rejects non-integer workspaceVersion', patch: { workspaceVersion: 1.5 }, expectedField: 'workspaceVersion' },
+    ],
+  },
+
+  // ---------------------------------------------------------------------------
+  // REMOTE WORKSPACE MODULE
+  // ---------------------------------------------------------------------------
+  {
+    name: 'RemoteWorkspace / updateRemoteStatusSchema',
+    schema: updateRemoteStatusSchema,
+    baseValid: { status: 'active' },
+    shouldPass: [
+      { label: 'accepts brb with brbMinutes 15', payload: { status: 'brb', brbMinutes: 15 } },
+      { label: 'accepts dnd without brbMinutes', payload: { status: 'dnd' } },
+    ],
+    shouldFail: [
+      { label: 'rejects brb without brbMinutes', payload: { status: 'brb' }, expectedField: 'brbMinutes' },
+      { label: 'rejects brbMinutes > 60', payload: { status: 'brb', brbMinutes: 61 }, expectedField: 'brbMinutes' },
+      { label: 'rejects brbMinutes on non-brb status', payload: { status: 'lunch', brbMinutes: 10 }, expectedField: 'brbMinutes' },
+      { label: 'rejects custom status', payload: { status: 'coffee' }, expectedField: 'status' },
+    ],
+  },
+  {
+    name: 'RemoteWorkspace / putRemoteTalkSchema',
+    schema: putRemoteTalkSchema,
+    baseValid: { text: 'Anyone free to review PR #142?', minutes: 5 },
+    shouldPass: [
+      {
+        label: 'strips newlines from text',
+        payload: { text: 'Line 1\nLine 2', minutes: 15 },
+        expectedParsed: { text: 'Line 1 Line 2', minutes: 15 },
+      },
+    ],
+    shouldFail: [
+      { label: 'rejects empty text', patch: { text: '   ' }, expectedField: 'text' },
+      { label: 'rejects text > 80 chars', patch: { text: 'a'.repeat(81) }, expectedField: 'text' },
+      { label: 'rejects minutes > 15', patch: { minutes: 16 }, expectedField: 'minutes' },
+      { label: 'rejects minutes < 1', patch: { minutes: 0 }, expectedField: 'minutes' },
+    ],
+  },
+  {
+    name: 'RemoteWorkspace / putRemoteNoteSchema',
+    schema: putRemoteNoteSchema,
+    baseValid: { text: 'Deploying to staging', expiresIn: 'shift_end' },
+    shouldPass: [
+      {
+        label: 'strips newlines and accepts never',
+        payload: { text: 'Quick\nnote', expiresIn: 'never' },
+        expectedParsed: { text: 'Quick note', expiresIn: 'never' },
+      },
+    ],
+    shouldFail: [
+      { label: 'rejects text > 100 chars', patch: { text: 'n'.repeat(101) }, expectedField: 'text' },
+      { label: 'rejects invalid expiresIn', patch: { expiresIn: '2h' }, expectedField: 'expiresIn' },
+    ],
+  },
+  {
+    name: 'RemoteWorkspace / putRemoteAvatarSchema',
+    schema: putRemoteAvatarSchema,
+    baseValid: {
+      genderSet: 'male',
+      hairStyle: 'medium',
+      hairColor: 'black',
+      headCovering: 'tupi',
+      dressStyle: 'panjabi',
+      dressColor: 'white',
+      deskItems: ['clock'],
+    },
+    shouldPass: [
+      {
+        label: 'accepts valid female set options with multiple props',
+        payload: {
+          genderSet: 'female',
+          hairStyle: 'female_bun',
+          hairColor: 'dark_brown',
+          headCovering: 'hijab',
+          dressStyle: 'abaya',
+          dressColor: 'maroon',
+          deskItems: ['coffee_mug', 'calendar', 'notebook_stack', 'plant'],
+        },
+      },
+      {
+        label: 'deduplicates repeated deskItems',
+        patch: { deskItems: ['clock', 'clock'] },
+        expectedParsed: { deskItems: ['clock'] },
+      },
+    ],
+    shouldFail: [
+      { label: 'rejects female hair for male set', patch: { hairStyle: 'female_long' }, expectedField: 'hairStyle' },
+      { label: 'rejects hijab for male set', patch: { headCovering: 'hijab' }, expectedField: 'headCovering' },
+      { label: 'rejects abaya for male set', patch: { dressStyle: 'abaya' }, expectedField: 'dressStyle' },
+      {
+        label: 'rejects more than 4 deskItems',
+        patch: { deskItems: ['plant', 'clock', 'calendar', 'coffee_mug', 'toy_car'] },
+        expectedField: 'deskItems',
+      },
     ],
   },
 ];

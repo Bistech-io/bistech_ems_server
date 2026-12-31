@@ -7,6 +7,8 @@ import { SubTasksController } from './sub-tasks.controller.js';
 import { SubTasksService } from './sub-tasks.service.js';
 import { SubmissionsController } from './submissions.controller.js';
 import { TasksWorkflowService } from './tasks-workflow.service.js';
+import { TaskGraphController } from './task-graph.controller.js';
+import { TaskGraphService } from './task-graph.service.js';
 import { TasksController } from './tasks.controller.js';
 import { TasksRepository } from './tasks.repository.js';
 import { TasksService } from './tasks.service.js';
@@ -14,13 +16,14 @@ import { TasksService } from './tasks.service.js';
 @Module({
   imports: [DatabaseModule, AuthModule],
   controllers: [
+    TaskGraphController,
     TasksController,
     AssignmentsController,
     SubmissionsController,
     CommentsController,
     SubTasksController,
   ],
-  providers: [TasksRepository, TasksService, TasksWorkflowService, SubTasksService],
-  exports: [TasksService, TasksWorkflowService, SubTasksService],
+  providers: [TasksRepository, TasksService, TasksWorkflowService, SubTasksService, TaskGraphService],
+  exports: [TasksService, TasksWorkflowService, SubTasksService, TaskGraphService],
 })
 export class TasksModule {}

@@ -35,7 +35,7 @@ export interface RawTaskAssignmentRow {
   status: 'todo' | 'in_progress' | 'in_review' | 'changes_requested' | 'done' | 'cancelled';
   title: string;
   priority: 'low' | 'medium' | 'high' | 'urgent';
-  assignmentType: 'self' | 'individual' | 'team';
+  assignmentType: 'self' | 'individual' | 'team' | 'unassigned';
   dueDate: Date | null;
   teamName: string | null;
   departmentName: string;
@@ -46,6 +46,7 @@ export interface RawNotificationRow {
   type: string;
   title: string;
   body: string | null;
+  payload?: unknown;
   readAt: Date | null;
   createdAt: Date;
 }
@@ -58,6 +59,8 @@ export interface ComputeEmployeeDashboardInput {
   todayAttendanceRow: StoredAttendanceRow | null;
   firstCheckInDate?: Date | null;
   taskAssignments: RawTaskAssignmentRow[];
+  /** Finished parts in projects that moved to history. */
+  historyDoneCount?: number;
   openFeedbackCount: number;
   notifications: RawNotificationRow[];
 }
@@ -101,7 +104,7 @@ export function computeEmployeeDashboardMetrics(
     inProgress: 0,
     inReview: 0,
     changesRequested: 0,
-    done: 0,
+    done: input.historyDoneCount ?? 0,
   };
 
   let overdueCount = 0;
@@ -156,6 +159,10 @@ export function computeEmployeeDashboardMetrics(
     type: n.type,
     title: n.title,
     body: n.body,
+    payload:
+      n.payload && typeof n.payload === 'object' && !Array.isArray(n.payload)
+        ? (n.payload as Record<string, unknown>)
+        : {},
     readAt: n.readAt ? n.readAt.toISOString() : null,
     createdAt: n.createdAt.toISOString(),
   }));

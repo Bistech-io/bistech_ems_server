@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["relationJoins"]
 }
 
 datasource db {
@@ -89,6 +90,7 @@ enum AssignmentType {
   self
   individual
   team
+  unassigned
 }
 
 enum TaskOverallStatus {
@@ -129,6 +131,7 @@ enum FeedbackCategory {
   tasks
   system
   workplace
+  food
   other
 }
 
@@ -137,6 +140,77 @@ enum FeedbackStatus {
   in_review
   resolved
   closed
+}
+
+enum RemoteDeskStatus {
+  active
+  brb
+  in_call
+  prayer
+  lunch
+  meeting
+  dnd
+}
+
+enum RemoteAvatarGenderSet {
+  male
+  female
+}
+
+enum RemoteAvatarHairStyle {
+  small
+  medium
+  big
+  female_long
+  female_bun
+}
+
+enum RemoteAvatarHairColor {
+  black
+  dark_brown
+  brown
+  grey
+}
+
+enum RemoteAvatarHeadCovering {
+  none
+  tupi
+  cap
+  hijab
+  orna
+}
+
+enum RemoteAvatarDressStyle {
+  shirt
+  tshirt
+  panjabi
+  kameez
+  kurti
+  abaya
+}
+
+enum RemoteAvatarDressColor {
+  white
+  sky
+  navy
+  maroon
+  green
+  mustard
+  grey
+  black
+}
+
+enum RemoteAvatarDeskItem {
+  plant
+  rubiks_cube
+  toy_car
+  coffee_mug
+  table_lamp
+  pen_pot
+  clock
+  calendar
+  notebook_stack
+  water_bottle
 }
 
 // ------------------------------------------------------
@@ -161,8 +235,12 @@ model Organization {
   designations  Designation[]
   holidays      Holiday[]
   employees     Employee[]
-  auditLogs     AuditLog[]
-  usersInfo     UserInfo[]
+  auditLogs         AuditLog[]
+  usersInfo         UserInfo[]
+  avatarPreferences AvatarPreference[]
+  remoteDesks       RemoteDesk[]
+  workspaceMeta     WorkspaceMeta?
+  foodMenus         FoodMenu[]
 
   @@map("organizations")
 }
@@ -203,12 +281,19 @@ model User {
   taskSubmissionsReviewed    TaskSubmission[]             @relation("TaskSubmissionReviewer")
   taskComments               TaskComment[]                @relation("TaskCommentAuthor")
   taskStatusEventsActed      TaskStatusEvent[]            @relation("TaskStatusEventActor")
+  projectsCreated            Project[]                    @relation("ProjectCreator")
+  projectsHandedOver         Project[]                    @relation("ProjectHandedOverBy")
+  projectsClosed             ProjectHistory[]             @relation("ProjectHistoryClosedBy")
+  taskDependenciesCreated    TaskDependency[]             @relation("TaskDependencyCreator")
+  taskBoardPositionsUpdated  TaskBoardPosition[]          @relation("TaskBoardPositionUpdater")
   boardNoticesSubmitted      BoardNotice[]                @relation("BoardNoticeSubmitter")
   boardNoticesHandled        BoardNotice[]                @relation("BoardNoticeHandler")
   boardOpinionsSubmitted     BoardOpinion[]               @relation("BoardOpinionSubmitter")
   boardOpinionsHandled       BoardOpinion[]               @relation("BoardOpinionHandler")
   boardStickyNotes           BoardStickyNote[]            @relation("BoardStickyNoteAuthor")
+  foodMenusAnnounced         FoodMenu[]                   @relation("FoodMenuAnnouncer")
   notifications              Notification[]
+  notificationPreference     NotificationPreference?
   auditLogsActed             AuditLog[]                   @relation("AuditLogActor")
   idempotencyKeys            IdempotencyKey[]
 
@@ -296,6 +381,7 @@ model UserSession {
 
   @@index([familyId])
   @@index([absoluteExpiresAt])
+  @@index([userId])
   @@map("user_sessions")
 }
 
@@ -353,9 +439,12 @@ model Department {
   organization Organization @relation(fields: [organizationId], references: [id])
   headEmployee Employee?    @relation("DepartmentHead", fields: [organizationId, headEmployeeId], references: [organizationId, id])
 
-  employees Employee[] @relation("DepartmentEmployees")
-  teams     Team[]
-  tasks     Task[]
+  employees   Employee[]   @relation("DepartmentEmployees")
+  teams       Team[]
+  projects       Project[]
+  projectHistory ProjectHistory[]
+  tasks       Task[]
+  remoteDesks RemoteDesk[]
 
   @@unique([organizationId, id])
   @@unique([organizationId, name])
@@ -421,6 +510,8 @@ model Employee {
   teamMemberships           TeamMember[]
   taskAssignments           TaskAssignment[]
   departmentsHeaded         Department[]                @relation("DepartmentHead")
+  avatarPreference          AvatarPreference?
+  remoteDesk                RemoteDesk?
 
   @@unique([organizationId, id])
   @@unique([organizationId, userId])
@@ -563,8 +654,9 @@ model Team {
   department Department @relation(fields: [organizationId, departmentId], references: [organizationId, id])
   creator    User       @relation("TeamCreator", fields: [organizationId, createdBy], references: [organizationId, id])
 
-  members TeamMember[]
-  tasks   Task[]
+  members     TeamMember[]
+  tasks       Task[]
+  remoteDesks RemoteDesk[]
 
   @@unique([organizationId, id])
   @@index([organizationId, departmentId])
@@ -584,6 +676,8 @@ model TeamMember {
   employee Employee @relation(fields: [organizationId, employeeId], references: [organizationId, id])
   addedByUser User  @relation("TeamMemberAddedBy", fields: [organizationId, addedBy], references: [organizationId, id])
 
+  @@index([organizationId, employeeId, removedAt])
+  @@index([organizationId, teamId, removedAt])
   @@map("team_members")
 }
 
@@ -599,6 +693,10 @@ model Task {
   departmentId   String            @map("department_id") @db.Uuid
   requiresReview Boolean           @map("requires_review")
   status         TaskOverallStatus @default(active)
+  projectId      String?           @map("project_id") @db.Uuid
+  phaseId        String?           @map("phase_id") @db.Uuid
+  ref            String?           @db.Text
+  workflowStatus AssignmentStatus  @default(todo) @map("workflow_status")
   createdBy      String            @map("created_by") @db.Uuid
   cancelledAt    DateTime?         @map("cancelled_at") @db.Timestamptz()
   cancelReason   String?           @map("cancel_reason") @db.Text
@@ -609,14 +707,24 @@ model Task {
   department Department @relation(fields: [organizationId, departmentId], references: [organizationId, id])
   creator    User       @relation("TaskCreator", fields: [organizationId, createdBy], references: [organizationId, id])
 
+  project    Project?      @relation(fields: [organizationId, projectId], references: [organizationId, id], onDelete: Restrict)
+  phase      ProjectPhase? @relation(fields: [organizationId, projectId, phaseId], references: [organizationId, projectId, id], onDelete: Restrict)
+
   assignments TaskAssignment[]
   comments    TaskComment[]
   subTasks    SubTask[]
+  statusEvents  TaskStatusEvent[]
+  waitsFor      TaskDependency[]   @relation("BlockedTask")
+  blocks        TaskDependency[]   @relation("BlockerTask")
+  boardPosition TaskBoardPosition?
 
   @@unique([organizationId, id])
+  @@unique([organizationId, ref])
+  @@index([organizationId, projectId, phaseId])
   @@index([organizationId, departmentId, status, dueDate])
   @@index([teamId])
   @@index([createdBy])
+  @@index([organizationId, createdAt(sort: Desc)])
   @@map("tasks")
 }
 
@@ -684,6 +792,7 @@ model TaskSubmission {
   reviewer   User?          @relation("TaskSubmissionReviewer", fields: [organizationId, reviewedBy], references: [organizationId, id])
 
   @@unique([assignmentId, version])
+  @@index([organizationId, reviewStatus])
   @@map("task_submissions")
 }
 
@@ -705,17 +814,120 @@ model TaskComment {
 model TaskStatusEvent {
   id             String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   organizationId String            @map("organization_id") @db.Uuid
-  assignmentId   String            @map("assignment_id") @db.Uuid
+  taskId         String?           @map("task_id") @db.Uuid
+  assignmentId   String?           @map("assignment_id") @db.Uuid
   fromStatus     AssignmentStatus? @map("from_status")
   toStatus       AssignmentStatus  @map("to_status")
   actorUserId    String?           @map("actor_user_id") @db.Uuid
   createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz()
 
-  assignment TaskAssignment @relation(fields: [organizationId, assignmentId], references: [organizationId, id])
+  task       Task?           @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Cascade)
+  assignment TaskAssignment? @relation(fields: [organizationId, assignmentId], references: [organizationId, id], onDelete: Restrict)
   actor      User?          @relation("TaskStatusEventActor", fields: [organizationId, actorUserId], references: [organizationId, id])
 
   @@index([assignmentId, createdAt, id])
+  @@index([taskId, createdAt, id])
   @@map("task_status_events")
+}
+
+model Project {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  departmentId   String    @map("department_id") @db.Uuid
+  key            String    @db.Text
+  name           String    @db.Text
+  description    String?   @db.Text
+  createdBy      String    @map("created_by") @db.Uuid
+  handedOverTo   String?   @map("handed_over_to") @db.Text
+  handoverNote   String?   @map("handover_note") @db.Text
+  handedOverBy   String?   @map("handed_over_by") @db.Uuid
+  handedOverAt   DateTime? @map("handed_over_at") @db.Timestamptz()
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  department       Department @relation(fields: [organizationId, departmentId], references: [organizationId, id])
+  creator          User       @relation("ProjectCreator", fields: [organizationId, createdBy], references: [organizationId, id])
+  handedOverByUser User?      @relation("ProjectHandedOverBy", fields: [organizationId, handedOverBy], references: [organizationId, id], onDelete: Restrict)
+
+  phases ProjectPhase[]
+  tasks  Task[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, key])
+  @@index([organizationId, departmentId])
+  @@map("projects")
+}
+
+model ProjectPhase {
+  id             String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  projectId      String @map("project_id") @db.Uuid
+  name           String @db.Text
+  position       Int
+
+  project Project @relation(fields: [organizationId, projectId], references: [organizationId, id], onDelete: Cascade)
+  tasks   Task[]
+
+  @@unique([organizationId, projectId, id])
+  @@unique([projectId, name])
+  @@map("project_phases")
+}
+
+/// The blocker must finish before the blocked task can start.
+model TaskDependency {
+  organizationId String   @map("organization_id") @db.Uuid
+  blockerTaskId  String   @map("blocker_task_id") @db.Uuid
+  blockedTaskId  String   @map("blocked_task_id") @db.Uuid
+  createdBy      String   @map("created_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  blocker Task @relation("BlockerTask", fields: [organizationId, blockerTaskId], references: [organizationId, id], onDelete: Cascade)
+  blocked Task @relation("BlockedTask", fields: [organizationId, blockedTaskId], references: [organizationId, id], onDelete: Cascade)
+  creator User @relation("TaskDependencyCreator", fields: [organizationId, createdBy], references: [organizationId, id])
+
+  @@id([blockerTaskId, blockedTaskId])
+  @@index([blockedTaskId])
+  @@index([organizationId])
+  @@map("task_dependencies")
+}
+
+/// Offset from the automatic place on the board. Only for cards moved by hand.
+model TaskBoardPosition {
+  taskId         String   @id @map("task_id") @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  dx             Float
+  dy             Float
+  updatedBy      String   @map("updated_by") @db.Uuid
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  task    Task @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Cascade)
+  updater User @relation("TaskBoardPositionUpdater", fields: [organizationId, updatedBy], references: [organizationId, id])
+
+  @@unique([organizationId, taskId])
+  @@map("task_board_positions")
+}
+
+/// One compact, append-only record per finished project.
+model ProjectHistory {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  key            String   @db.Text
+  name           String   @db.Text
+  departmentId   String   @map("department_id") @db.Uuid
+  handedOverTo   String   @map("handed_over_to") @db.Text
+  handedOverAt   DateTime @map("handed_over_at") @db.Timestamptz()
+  closedBy       String   @map("closed_by") @db.Uuid
+  closedAt       DateTime @default(now()) @map("closed_at") @db.Timestamptz()
+  ticketCount    Int      @map("ticket_count")
+  doneCount      Int      @map("done_count")
+  data           Json
+
+  department Department @relation(fields: [organizationId, departmentId], references: [organizationId, id])
+  closer     User       @relation("ProjectHistoryClosedBy", fields: [organizationId, closedBy], references: [organizationId, id])
+
+  @@unique([organizationId, key])
+  @@index([organizationId, closedAt(sort: Desc)])
+  @@map("project_history")
 }
 
 // ------------------------------------------------------
@@ -746,6 +958,42 @@ model BoardNotice {
   @@index([organizationId, pinExpiresAt])
   @@index([submittedBy, createdAt(sort: Desc)])
   @@map("board_notices")
+}
+
+/// The office food of one day. Separate from board notices; at most one menu per serving date.
+model FoodMenu {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  servingDate    DateTime @map("serving_date") @db.Date
+  announcedBy    String   @map("announced_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  announcer    User           @relation("FoodMenuAnnouncer", fields: [organizationId, announcedBy], references: [organizationId, id])
+  items        FoodMenuItem[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, servingDate])
+  @@map("food_menus")
+}
+
+model FoodMenuItem {
+  id             String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String  @map("organization_id") @db.Uuid
+  menuId         String  @map("menu_id") @db.Uuid
+  position       Int     @db.SmallInt
+  /// Dish code from src/food-menus/food-dishes.ts
+  dish           String  @db.VarChar(40)
+  /// Typed Bengali name, only for the "other" dishes
+  customName     String? @map("custom_name") @db.VarChar(40)
+  isMain         Boolean @default(false) @map("is_main")
+
+  menu FoodMenu @relation(fields: [organizationId, menuId], references: [organizationId, id], onDelete: Cascade)
+
+  @@unique([menuId, position])
+  @@index([organizationId, menuId])
+  @@map("food_menu_items")
 }
 
 model BoardOpinion {
@@ -809,7 +1057,25 @@ model Notification {
 
   @@unique([userId, dedupeKey])
   @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([userId, readAt])
   @@map("notifications")
+}
+
+model NotificationPreference {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId  String   @map("organization_id") @db.Uuid
+  userId          String   @unique @map("user_id") @db.Uuid
+  mutedCategories String[] @default([]) @map("muted_categories")
+  emailEnabled    Boolean  @default(true) @map("email_enabled")
+  digestMode      String   @default("immediate") @map("digest_mode") @db.Text
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  user User @relation(fields: [organizationId, userId], references: [organizationId, id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([organizationId, digestMode])
+  @@map("notification_preferences")
 }
 
 model AuditLog {
@@ -848,4 +1114,63 @@ model IdempotencyKey {
   @@id([organizationId, userId, key])
   @@index([createdAt])
   @@map("idempotency_keys")
+}
+
+// ------------------------------------------------------
+// 6. Remote Workspace (Presence Board, No History)
+// ------------------------------------------------------
+
+model AvatarPreference {
+  employeeId     String                   @id @map("employee_id") @db.Uuid
+  organizationId String                   @map("organization_id") @db.Uuid
+  genderSet      RemoteAvatarGenderSet    @default(male) @map("gender_set")
+  hairStyle      RemoteAvatarHairStyle    @map("hair_style")
+  hairColor      RemoteAvatarHairColor    @default(black) @map("hair_color")
+  headCovering   RemoteAvatarHeadCovering @default(none) @map("head_covering")
+  dressStyle     RemoteAvatarDressStyle   @map("dress_style")
+  dressColor     RemoteAvatarDressColor   @map("dress_color")
+  deskItem       RemoteAvatarDeskItem?    @map("desk_item")
+  deskItems      RemoteAvatarDeskItem[]   @default([]) @map("desk_items")
+  updatedAt      DateTime                 @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  employee     Employee     @relation(fields: [organizationId, employeeId], references: [organizationId, id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, employeeId])
+  @@map("avatar_preferences")
+}
+
+model RemoteDesk {
+  employeeId      String           @id @map("employee_id") @db.Uuid
+  organizationId  String           @map("organization_id") @db.Uuid
+  departmentId    String?          @map("department_id") @db.Uuid
+  teamId          String?          @map("team_id") @db.Uuid
+  status          RemoteDeskStatus @default(active)
+  statusUpdatedAt DateTime         @default(now()) @map("status_updated_at") @db.Timestamptz()
+  brbUntil        DateTime?        @map("brb_until") @db.Timestamptz()
+  talkText        String?          @map("talk_text") @db.VarChar(80)
+  talkUntil       DateTime?        @map("talk_until") @db.Timestamptz()
+  note            String?          @db.VarChar(100)
+  noteExpiresAt   DateTime?        @map("note_expires_at") @db.Timestamptz()
+  reservedAt      DateTime         @default(now()) @map("reserved_at") @db.Timestamptz()
+  updatedAt       DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  employee     Employee     @relation(fields: [organizationId, employeeId], references: [organizationId, id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  department   Department?  @relation(fields: [organizationId, departmentId], references: [organizationId, id])
+  team         Team?        @relation(fields: [organizationId, teamId], references: [organizationId, id])
+
+  @@unique([organizationId, employeeId])
+  @@index([organizationId, reservedAt])
+  @@map("remote_desks")
+}
+
+model WorkspaceMeta {
+  organizationId   String   @id @map("organization_id") @db.Uuid
+  workspaceVersion Int      @default(0) @map("workspace_version")
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("workspace_meta")
 }

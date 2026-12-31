@@ -1,6 +1,6 @@
 # PRD: BisTech EMS (Reduced MVP)
 
-Version: 1.0 | Date: 2026-11-17 | Owner: @Siam
+Version: 1.1 | Date: 2026-12-30 | Owner: @Siam
 Source: "BisTech EMS: Reduced MVP Design & Architecture (NestJS edition)" plus frontend/email addendum.
 Status: Assumptions below need stakeholder confirmation. Nothing in the schema has been executed or tested yet.
 
@@ -17,10 +17,11 @@ Give BisTech one place to manage employees and attendance, assign and review wor
 - Three working modules: attendance (check-in only), teams and tasks, issues and suggestions.
 - Invite-only accounts with email/password login and OTP password reset.
 - Server-enforced permission + scope authorization on every request.
-- Auditable critical actions; no hard deletes of business records.
+- One dependency board for all projects, visible to everyone; projects and tickets can be added by hand or as JSON from an agent.
+- Auditable critical actions; no hard deletes of business records, with two exceptions: a finished project after it is saved to project history (FSD 2.13), and tickets left out of a confirmed JSON replace (FSD 2.12).
 
 ### Non-goals (explicitly out of this release)
-Leave, payroll, documents/object storage, performance, reports/exports, Auditor role, check-out and worked hours, nightly absent-marking job, TOTP/SSO, custom roles, department hierarchy, CSV import, task reassignment/subtasks/recurring/attachments, email digests, push/real-time, anonymous feedback, native mobile.
+Leave, payroll, documents/object storage, performance, reports/exports, Auditor role, check-out and worked hours, nightly absent-marking job, TOTP/SSO, custom roles, department hierarchy, CSV import, recurring tasks, task attachments, email digests, push/real-time, anonymous feedback, native mobile.
 
 ## 3. Users and roles
 
@@ -48,8 +49,8 @@ Roles are additive: HR Managers and Department Heads also hold Employee.
 | A9 | OTP delivered by email (Nodemailer + Gmail) in the MVP |
 | A10 | Task submission = note + up to 5 links; no file uploads |
 | A11 | No leave module: approved leave shows absent until HR adds a correction |
-| A12 | Retention proposal: employee/attendance 7y after exit; tasks/comments/feedback 3y after closure; audit logs 3y. Legal review required before any hard deletion |
-| A13 | Everyone can create tasks for themselves; only Department Heads (own departments) and Super Admin assign to others |
+| A12 | Retention proposal: employee/attendance 7y after exit; tasks/comments/feedback 3y after closure; audit logs 3y. Legal review required before any hard deletion. A finished project leaves the working tables, but its history record keeps the text of its tickets, comments and submissions for the same period |
+| A13 | Everyone can create tasks for themselves; Department Heads (own departments) and Super Admin assign to others. Inside a project, anyone can assign tickets that are in their scope (FSD 2.11) |
 | A14 | Absence is computed at read time, never stored (except HR-set absent correction) |
 
 ## 5. Features
@@ -64,7 +65,17 @@ Create profile (HR), list/search, change department/designation (with history), 
 Check-in (server clock), daily records, history, HR correction with mandatory reason and original snapshot, daily and monthly summaries with derived absence.
 
 ### 5.4 Teams and tasks
-Department Head creates teams and manages members. Tasks: self, individual, team (fans out to one assignment per member). Per-assignment status, comments, submission (note + links), review (approve / changes requested), department and team read-only boards, personal tasks.
+Department Head creates teams and manages members. Tasks: self, individual, team (fans out to one assignment per member). Per-assignment status, comments, submission (note + links), review (approve / changes requested), department and team read-only boards, personal tasks, checklists.
+
+**Projects.** A department owns projects. A project is divided into phases, and phases hold tickets. Tickets can depend on tickets in any project.
+
+**Task board.** Everyone sees every project and ticket on one canvas, grouped by department, with lines that show dependencies and how much of each is done. Outside their scope people see only the board view of a ticket. A separate Kanban page shows only tickets in the person's scope.
+
+**Working agreement.** The team works in one office and often agrees in person. Anyone can therefore move a ticket in their scope to any status, forward or back, without a formal review. Every move is logged with the person's name.
+
+**Input.** By hand, or as JSON: the app gives instructions for an agent, and the agent's answer is pasted back, for a new project or to replace the tickets of an existing one.
+
+**Finish.** When all tickets are closed, the project is handed over and can move to project history.
 
 ### 5.5 Issues and suggestions
 Every role submits; Super Admin triages (open, in_review, resolved, closed) with resolution note; submitter sees status.
@@ -132,4 +143,4 @@ Employee, Department Head (team), HR (employee overview), Super Admin (company),
 Scope growth (K1), module boundary erosion (K2), no MFA initially (K3), authorization gaps (K4), OTP deliverability (K5), leave counted as absent (K6), team new to NestJS (K17), derived absence correctness/performance (K18), no worked-hours data (K19), Gmail sending limits (new, see TAD.md). Full list in the source report section 12.1.
 
 ## 10. Later work
-Check-out and worked hours; nightly absent marking or monthly lock; leave; payroll; documents; performance; TOTP/SSO; custom roles; task reassignment/subtasks/recurring/attachments; email digests; real-time; department hierarchy; CSV import/export; anonymous feedback; analytics.
+Check-out and worked hours; nightly absent marking or monthly lock; leave; payroll; documents; performance; TOTP/SSO; custom roles; recurring tasks; task attachments; email digests; real-time; department hierarchy; CSV import/export; anonymous feedback; analytics.

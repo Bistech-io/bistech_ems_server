@@ -1,5 +1,15 @@
 export const DEPT_HEAD_ROLE_NAMES = ['dept_head', 'department_head'] as const;
 
+export const GUEST_ROLE_NAME = 'guest';
+
+/** Add-on role held next to an employee's normal roles. Managed only by FoodAnnouncersService. */
+export const FOOD_ANNOUNCER_ROLE_NAME = 'food_announcer';
+
+/** Fail closed: holding the guest role makes an account view-only whatever other roles it has. */
+export function isGuestRole(roles: readonly string[]): boolean {
+  return roles.includes(GUEST_ROLE_NAME);
+}
+
 const ROLE_PRIORITY: Record<string, number> = {
   super_admin: 4,
   hr_manager: 3,

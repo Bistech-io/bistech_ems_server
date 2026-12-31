@@ -484,4 +484,132 @@ describe('AttendanceService', () => {
     expect(repeatRecord.status).toBe('late');
     expect(repeatRecord.lateMinutes).toBe(12);
   });
+
+  it('does not emit attendance.late or attendance.late_pattern notifications on late check-in', async () => {
+    const lateInstant = new Date('2026-11-18T03:27:00Z'); // 09:27 Asia/Dhaka
+    const upsertNotif = vi.fn().mockResolvedValue({});
+    const createManyNotifs = vi.fn().mockResolvedValue({ count: 0 });
+
+    const repo = createMockRepo({
+      findFirstCheckInDate: vi.fn().mockResolvedValue(new Date('2026-11-01T00:00:00Z')),
+      findRecordsInRange: vi.fn().mockResolvedValue([
+        { id: 'r1', workDate: new Date('2026-11-02T00:00:00Z'), checkInAt: new Date(), status: 'late', source: 'web', lateMinutes: 10, note: null },
+        { id: 'r2', workDate: new Date('2026-11-10T00:00:00Z'), checkInAt: new Date(), status: 'late', source: 'web', lateMinutes: 8, note: null },
+        { id: 'att-1', workDate: new Date('2026-11-18T00:00:00Z'), checkInAt: lateInstant, status: 'late', source: 'web', lateMinutes: 12, note: null },
+      ]),
+    });
+
+    const prismaMock = {
+      employee: {
+        findFirst: vi.fn().mockResolvedValue({
+          firstName: 'Tariq',
+          lastName: 'Hasan',
+          department: { headEmployee: { userId: 'head-user-1' } },
+        }),
+      },
+      user: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'hr-user-1' }]),
+      },
+      notification: { upsert: upsertNotif, createMany: createManyNotifs },
+    };
+
+    const service = new AttendanceService(repo, prismaMock as never);
+    const record = await service.checkIn(ORG_ID, USER_ID, {}, lateInstant);
+
+    expect(record.status).toBe('late');
+    expect(record.lateMinutes).toBe(12);
+    expect(upsertNotif).not.toHaveBeenCalled();
+    expect(createManyNotifs).not.toHaveBeenCalled();
+  });
+
+  it('checkOut deletes reserved remote desk and increments workspaceVersion in the same transaction', async () => {
+    const checkInTime = new Date('2026-11-18T03:05:00Z');
+    const checkOutTime = new Date('2026-11-18T12:15:00Z');
+    const recordWebCheckOut = vi.fn().mockResolvedValue({
+      id: 'att-1',
+      workDate: new Date('2026-11-18T00:00:00Z'),
+      checkInAt: checkInTime,
+      checkOutAt: checkOutTime,
+      status: 'present',
+      source: 'web',
+      lateMinutes: 0,
+      note: null,
+    });
+    const repo = createMockRepo({
+      findRecordByDate: vi.fn().mockResolvedValue({
+        id: 'att-1',
+        workDate: new Date('2026-11-18T00:00:00Z'),
+        checkInAt: checkInTime,
+        checkOutAt: null,
+        status: 'present',
+        source: 'web',
+        lateMinutes: 0,
+        note: null,
+      }),
+      recordWebCheckOut,
+    });
+
+    const deleteMany = vi.fn().mockResolvedValue({ count: 1 });
+    const upsert = vi.fn().mockResolvedValue({ workspaceVersion: 2 });
+    const prismaMock = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          remoteDesk: { deleteMany },
+          workspaceMeta: { upsert },
+        }),
+      ),
+    };
+
+    const service = new AttendanceService(repo, prismaMock as never);
+    const result = await service.checkOut(ORG_ID, USER_ID, {}, checkOutTime);
+
+    expect(result.checkOutAt).toBe(checkOutTime.toISOString());
+    expect(recordWebCheckOut).toHaveBeenCalledTimes(1);
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: { organizationId: ORG_ID, employeeId: EMP_ID },
+    });
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: ORG_ID },
+      }),
+    );
+  });
+
+  it('limits first check-in dates to the employees the caller may see', async () => {
+    const findFirstCheckInDatesInScope = vi
+      .fn()
+      .mockResolvedValue([{ employeeId: EMP_ID, workDate: new Date('2026-11-17T00:00:00Z') }]);
+    const repo = createMockRepo({
+      findFirstCheckInDatesInScope,
+      findHeadedDepartmentIds: vi.fn().mockResolvedValue({
+        ownEmployeeId: EMP_ID,
+        headedDepartmentIds: ['dept-1'],
+      }),
+    });
+    const service = new AttendanceService(repo);
+    const base = { userId: USER_ID, organizationId: ORG_ID, sessionId: 'sess-1' };
+
+    await expect(
+      service.listFirstCheckIns({ ...base, roles: ['employee'] }, { employeeId: 'other-emp' }),
+    ).resolves.toEqual([{ employeeId: EMP_ID, firstCheckInDate: '2026-11-17' }]);
+    expect(findFirstCheckInDatesInScope).toHaveBeenLastCalledWith(ORG_ID, {
+      employeeId: 'other-emp',
+      allowedDepartmentIds: undefined,
+      ownEmployeeId: EMP_ID,
+    });
+
+    await service.listFirstCheckIns({ ...base, roles: ['dept_head'] }, {});
+    expect(findFirstCheckInDatesInScope).toHaveBeenLastCalledWith(ORG_ID, {
+      employeeId: undefined,
+      allowedDepartmentIds: ['dept-1'],
+      ownEmployeeId: EMP_ID,
+    });
+
+    await service.listFirstCheckIns({ ...base, roles: ['hr_manager'] }, {});
+    expect(findFirstCheckInDatesInScope).toHaveBeenLastCalledWith(ORG_ID, {
+      employeeId: undefined,
+      allowedDepartmentIds: undefined,
+      ownEmployeeId: undefined,
+    });
+  });
 });
