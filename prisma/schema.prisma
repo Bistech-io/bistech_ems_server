@@ -240,6 +240,7 @@ model Organization {
   avatarPreferences AvatarPreference[]
   remoteDesks       RemoteDesk[]
   workspaceMeta     WorkspaceMeta?
+  foodMenus         FoodMenu[]
 
   @@map("organizations")
 }
@@ -290,6 +291,7 @@ model User {
   boardOpinionsSubmitted     BoardOpinion[]               @relation("BoardOpinionSubmitter")
   boardOpinionsHandled       BoardOpinion[]               @relation("BoardOpinionHandler")
   boardStickyNotes           BoardStickyNote[]            @relation("BoardStickyNoteAuthor")
+  foodMenusAnnounced         FoodMenu[]                   @relation("FoodMenuAnnouncer")
   notifications              Notification[]
   notificationPreference     NotificationPreference?
   auditLogsActed             AuditLog[]                   @relation("AuditLogActor")
@@ -956,6 +958,42 @@ model BoardNotice {
   @@index([organizationId, pinExpiresAt])
   @@index([submittedBy, createdAt(sort: Desc)])
   @@map("board_notices")
+}
+
+/// The office food of one day. Separate from board notices; at most one menu per serving date.
+model FoodMenu {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  servingDate    DateTime @map("serving_date") @db.Date
+  announcedBy    String   @map("announced_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  announcer    User           @relation("FoodMenuAnnouncer", fields: [organizationId, announcedBy], references: [organizationId, id])
+  items        FoodMenuItem[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, servingDate])
+  @@map("food_menus")
+}
+
+model FoodMenuItem {
+  id             String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String  @map("organization_id") @db.Uuid
+  menuId         String  @map("menu_id") @db.Uuid
+  position       Int     @db.SmallInt
+  /// Dish code from src/food-menus/food-dishes.ts
+  dish           String  @db.VarChar(40)
+  /// Typed Bengali name, only for the "other" dishes
+  customName     String? @map("custom_name") @db.VarChar(40)
+  isMain         Boolean @default(false) @map("is_main")
+
+  menu FoodMenu @relation(fields: [organizationId, menuId], references: [organizationId, id], onDelete: Cascade)
+
+  @@unique([menuId, position])
+  @@index([organizationId, menuId])
+  @@map("food_menu_items")
 }
 
 model BoardOpinion {
